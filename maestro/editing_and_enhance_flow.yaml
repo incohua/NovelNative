@@ -1,0 +1,66 @@
+appId: com.incohua.novelnative
+---
+- launchApp:
+    clearState: true
+    arguments:
+      uiTestingMock: "true"
+- assertVisible:
+    id: "generate.positivePromptButton"
+# 1. 先产出初始成图
+- tapOn:
+    id: "generate.positivePromptButton"
+- inputText: "1girl, sunlit cafe"
+- tapOn:
+    id: "generate.doneEditingButton"
+- tapOn:
+    id: "generate.submitButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"
+# 2. 画面增强闭环
+- tapOn:
+    id: "generate.moreActionsMenu"
+- tapOn: "画面增强…"
+- assertVisible:
+    id: "enhance.scalePicker"
+- assertVisible:
+    id: "enhance.submitButton"
+- tapOn:
+    id: "enhance.submitButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"
+# 3. 精修工具（切换 2x 放大并提交）闭环
+- tapOn:
+    id: "generate.moreActionsMenu"
+- tapOn: "精修工具…"
+- assertVisible:
+    id: "refine.modePicker"
+- tapOn: "2x 放大"
+- assertVisible:
+    id: "refine.submitButton"
+- tapOn:
+    id: "refine.submitButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"
+# 4. 局部重绘全屏画布打开与关闭
+- tapOn:
+    id: "generate.moreActionsMenu"
+- tapOn: "局部重绘…"
+- assertVisible:
+    id: "inpaint.toolPicker"
+- assertVisible:
+    id: "inpaint.moreMenu"
+- tapOn:
+    id: "inpaint.closeButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"
+# 5. 涂鸦与扩图全屏画布模式切换与关闭
+- tapOn:
+    id: "generate.moreActionsMenu"
+- tapOn: "涂鸦与扩图…"
+- assertVisible:
+    id: "sketch.modePicker"
+- tapOn: "扩图"
+- tapOn:
+    id: "sketch.closeButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"

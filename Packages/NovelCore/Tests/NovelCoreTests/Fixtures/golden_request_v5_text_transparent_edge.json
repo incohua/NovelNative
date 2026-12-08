@@ -1,0 +1,66 @@
+{
+  "action": "generate",
+  "input": "background dataset, abandoned train station, poster \"EXIT\", transparent background, very aesthetic, masterpiece, no text, Text: EXIT\n\n欢迎",
+  "model": "nai-diffusion-5-full",
+  "parameters": {
+    "cfg_rescale": 0.0,
+    "deliberate_euler_ancestral_bug": false,
+    "dynamic_thresholding": false,
+    "height": 1216,
+    "image_format": "png",
+    "legacy": false,
+    "legacy_v3_extend": false,
+    "n_samples": 1,
+    "negative_prompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+    "noise_schedule": "karras",
+    "params_version": 4,
+    "prefer_brownian": true,
+    "sampler": "k_euler_ancestral",
+    "scale": 5.0,
+    "seed": 3001,
+    "steps": 28,
+    "straight_alpha": true,
+    "tag_hint_qt": 1,
+    "tag_hint_transparent_background": true,
+    "tag_hint_uc_preset": 2,
+    "v4_negative_prompt": {
+      "caption": {
+        "base_caption": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+        "char_captions": [
+          {
+            "centers": [
+              {
+                "x": 0.25,
+                "y": 0.6
+              }
+            ],
+            "char_caption": ""
+          }
+        ]
+      },
+      "legacy_uc": false,
+      "use_coords": true,
+      "use_order": true
+    },
+    "v4_prompt": {
+      "caption": {
+        "base_caption": "background dataset, abandoned train station, poster \"EXIT\", transparent background, very aesthetic, masterpiece, no text, Text: EXIT\n\n欢迎",
+        "char_captions": [
+          {
+            "centers": [
+              {
+                "x": 0.25,
+                "y": 0.6
+              }
+            ],
+            "char_caption": "guide holding \"欢迎\""
+          }
+        ]
+      },
+      "legacy_uc": false,
+      "use_coords": true,
+      "use_order": true
+    },
+    "width": 832
+  }
+}

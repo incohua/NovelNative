@@ -1,0 +1,17 @@
+appId: com.incohua.novelnative
+---
+- launchApp:
+    clearState: true
+    arguments:
+      uiTestingMock: "true"
+      uiTestingOnboarding: "true"
+- assertVisible: "NovelNative"
+- assertVisible: "官方服务"
+- tapOn:
+    id: "onboarding.tokenField"
+- inputText: "pst-uitest-mock"
+- tapOn:
+    id: "onboarding.continueButton"
+- assertVisible:
+    id: "generate.positivePromptButton"
+- assertVisible: "10,000"

@@ -1,0 +1,243 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  fast-gate:
+    name: Hygiene, Dependencies, Secret Scan & Path Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_core: ${{ steps.plan.outputs.run_core }}
+      run_app: ${{ steps.plan.outputs.run_app }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify Tracked-File Hygiene
+        run: make check-hygiene
+
+      - name: Verify SwiftPM / Package.resolved & Acknowledgement Consistency
+        run: make check-deps
+
+      - name: Verify Static Code Rules
+        run: make check-rules
+
+      - name: Cache gitleaks CLI
+        id: cache-gitleaks
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/gitleaks-8.30.1
+          key: tool-gitleaks-linux-x64-8.30.1
+
+      - name: Install gitleaks CLI (Checksum Verified)
+        if: steps.cache-gitleaks.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/gitleaks-8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C ~/.cache/gitleaks-8.30.1 gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+
+      - name: Scan Repository History for Secrets
+        run: ~/.cache/gitleaks-8.30.1/gitleaks git --redact --no-banner
+
+      - name: Compute Changed-Path Execution Plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 .github/scripts/ci-plan.py \
+            --event-name "${EVENT_NAME}" \
+            --ref "${GIT_REF}" \
+            --base-sha "${BASE_SHA}" \
+            --head-sha "${HEAD_SHA}"
+
+  core-test:
+    name: Lint & NovelCore Unit Tests
+    needs: [fast-gate]
+    if: needs.fast-gate.outputs.run_core == 'true'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Restore Git File Timestamps
+        run: python3 .github/scripts/restore-git-mtime.py
+
+      - name: Select Xcode 26.3
+        run: |
+          if [ ! -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
+            echo "::error::Xcode_26.3.app not found on runner"
+            exit 1
+          fi
+          sudo xcode-select -s "/Applications/Xcode_26.3.app/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+          echo "XCODE_VER=xcode-${XCODE_BUILD}" >> "${GITHUB_ENV}"
+
+      - name: Restore NovelCore SwiftPM Cache
+        id: cache-core
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            Packages/NovelCore/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-
+
+      - name: Lint Swift Sources
+        run: make lint
+
+      - name: Run NovelCore Unit Tests
+        run: make core-test
+
+      - name: Save NovelCore SwiftPM Cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            Packages/NovelCore/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
+
+  app-test:
+    name: App Build & Simulator Unit Tests
+    needs: [fast-gate]
+    if: needs.fast-gate.outputs.run_app == 'true'
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Restore Git File Timestamps
+        run: python3 .github/scripts/restore-git-mtime.py
+
+      - name: Select Xcode 26.3
+        run: |
+          if [ ! -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
+            echo "::error::Xcode_26.3.app not found on runner"
+            exit 1
+          fi
+          sudo xcode-select -s "/Applications/Xcode_26.3.app/Contents/Developer"
+          xcodebuild -version
+          XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+          echo "XCODE_VER=xcode-${XCODE_BUILD}" >> "${GITHUB_ENV}"
+
+      - name: Pick & Pre-Boot Compatible iOS Simulator
+        run: |
+          SIM_UDID="$(python3 .github/scripts/pick-simulator.py --prefer-name 'iPhone 17')"
+          echo "Selected Simulator UDID: ${SIM_UDID}"
+          echo "SIM_UDID=${SIM_UDID}" >> "${GITHUB_ENV}"
+          xcrun simctl boot "${SIM_UDID}" 2>/dev/null || true
+
+      - name: Setup mise & XcodeGen
+        uses: jdx/mise-action@v4
+
+      - name: Cache SwiftPM Source Checkouts
+        uses: actions/cache@v5
+        with:
+          path: .cache/spm
+          key: spm-src-v1-${{ hashFiles('Packages/NovelCore/Package.resolved') }}
+
+      - name: Restore Xcode Debug DerivedData Cache
+        id: cache-dd
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            .cache/DerivedData/Build/Intermediates.noindex
+            .cache/DerivedData/Build/Products
+          key: xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
+          restore-keys: |
+            xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-
+
+      - name: Lint Swift Sources
+        if: needs.fast-gate.outputs.run_core != 'true'
+        run: make lint
+
+      - name: Generate Xcode Project
+        run: make generate
+
+      - name: Build & Run All Unit Tests on iOS Simulator
+        run: |
+          xcrun simctl bootstatus "${SIM_UDID}" -b
+          rm -rf build/TestResults.xcresult
+          set -o pipefail
+          xcodebuild test \
+            -project NovelNative.xcodeproj \
+            -scheme NovelNative \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -clonedSourcePackagesDirPath .cache/spm \
+            -derivedDataPath .cache/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -disableAutomaticPackageResolution \
+            -parallel-testing-enabled NO \
+            IgnoreFileSystemDeviceInodeChanges=YES \
+            | (command -v xcbeautify >/dev/null 2>&1 && xcbeautify || cat)
+
+      - name: Report Code Coverage Summary
+        if: always() && hashFiles('build/TestResults.xcresult/**') != ''
+        run: python3 .github/scripts/report-coverage.py build/TestResults.xcresult
+
+      - name: Upload Test Results on Failure
+        if: failure() && hashFiles('build/TestResults.xcresult/**') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results-xcresult
+          path: build/TestResults.xcresult
+          retention-days: 7
+
+      - name: Save Xcode Debug DerivedData Cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-dd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            .cache/DerivedData/Build/Intermediates.noindex
+            .cache/DerivedData/Build/Products
+          key: xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
+
+  ci-gate:
+    name: CI Gate
+    needs: [fast-gate, core-test, app-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify All Required Jobs Succeeded
+        env:
+          FAST_RESULT: ${{ needs.fast-gate.result }}
+          CORE_RESULT: ${{ needs.core-test.result }}
+          APP_RESULT: ${{ needs.app-test.result }}
+        run: |
+          echo "fast-gate=${FAST_RESULT}, core-test=${CORE_RESULT}, app-test=${APP_RESULT}"
+          [[ "${FAST_RESULT}" == "success" ]] || exit 1
+          [[ "${CORE_RESULT}" == "success" || "${CORE_RESULT}" == "skipped" ]] || exit 1
+          [[ "${APP_RESULT}" == "success" || "${APP_RESULT}" == "skipped" ]] || exit 1

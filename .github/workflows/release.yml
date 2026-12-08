@@ -1,0 +1,212 @@
+name: Sideload Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v0.1.0-beta.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Pre-Release Quality Gate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build-sideload-release:
+    name: Build Unsigned IPA, dSYM & AltStore Source
+    needs: [verify]
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      BUNDLE_ID: io.github.incohua.novelnative
+      SCHEME: NovelNative
+      PROJECT: NovelNative.xcodeproj
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Restore Git File Timestamps
+        run: python3 .github/scripts/restore-git-mtime.py
+
+      - name: Select Xcode 26.3
+        run: |
+          if [ ! -d "/Applications/Xcode_26.3.app/Contents/Developer" ]; then
+            echo "::error::Xcode_26.3.app not found on runner"
+            exit 1
+          fi
+          sudo xcode-select -s "/Applications/Xcode_26.3.app/Contents/Developer"
+          xcodebuild -version
+          XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+          echo "XCODE_VER=xcode-${XCODE_BUILD}" >> "${GITHUB_ENV}"
+
+      - name: Resolve Version Metadata
+        id: meta
+        env:
+          RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          BUILD_VERSION: ${{ github.run_number }}
+        run: |
+          if [[ ! "${RAW_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Invalid release tag format: ${RAW_TAG}"
+            exit 1
+          fi
+          RELEASE_VERSION="${RAW_TAG#v}"
+          MARKETING_VERSION="${RELEASE_VERSION%%-*}"
+          {
+            echo "tag=${RAW_TAG}"
+            echo "version=${RELEASE_VERSION}"
+            echo "marketing_version=${MARKETING_VERSION}"
+            echo "build_version=${BUILD_VERSION}"
+            echo "ipa_name=NovelNative-${RELEASE_VERSION}.ipa"
+            echo "dsym_name=NovelNative-${RELEASE_VERSION}.dSYM.zip"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Setup mise & XcodeGen
+        uses: jdx/mise-action@v4
+
+      - name: Cache SwiftPM Source Checkouts
+        uses: actions/cache@v5
+        with:
+          path: .cache/spm
+          key: spm-src-v1-${{ hashFiles('Packages/NovelCore/Package.resolved') }}
+
+      - name: Cache Xcode Release DerivedData
+        uses: actions/cache@v5
+        with:
+          path: |
+            .cache/DerivedData/Build/Intermediates.noindex
+            .cache/DerivedData/Build/Products
+          key: xcode-dd-release-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
+          restore-keys: |
+            xcode-dd-release-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-
+
+      - name: Generate Xcode Project
+        run: make generate
+
+      - name: Archive Unsigned iOS Build
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "${PROJECT}" \
+            -scheme "${SCHEME}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "build/NovelNative.xcarchive" \
+            -clonedSourcePackagesDirPath .cache/spm \
+            -derivedDataPath .cache/DerivedData \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -disableAutomaticPackageResolution \
+            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_VERSION}" \
+            CLANG_COVERAGE_MAPPING=NO \
+            ENABLE_CODE_COVERAGE=NO \
+            IgnoreFileSystemDeviceInodeChanges=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | (command -v xcbeautify >/dev/null 2>&1 && xcbeautify || cat)
+
+      - name: Package Unsigned IPA & dSYM Archive
+        env:
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+          DSYM_NAME: ${{ steps.meta.outputs.dsym_name }}
+        run: |
+          mkdir -p dist build/Payload
+          cp -R "build/NovelNative.xcarchive/Products/Applications/NovelNative.app" "build/Payload/NovelNative.app"
+          (cd build && zip -r -y "../dist/${IPA_NAME}" Payload)
+          (cd dist && shasum -a 256 "${IPA_NAME}" > "${IPA_NAME}.sha256")
+
+          # Archive dSYMs for offline MetricKit crash symbolication
+          if [ -d "build/NovelNative.xcarchive/dSYMs" ] && [ -n "$(ls -A build/NovelNative.xcarchive/dSYMs)" ]; then
+            (cd "build/NovelNative.xcarchive/dSYMs" && zip -r -y "../../../dist/${DSYM_NAME}" .)
+          else
+            echo "::error::No dSYM bundles found in xcarchive"
+            exit 1
+          fi
+
+      - name: Attest Release Build Provenance (SLSA)
+        if: "!github.event.repository.private"
+        continue-on-error: true
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/${{ steps.meta.outputs.ipa_name }}
+            dist/${{ steps.meta.outputs.dsym_name }}
+
+      - name: Fetch Previous AltStore source.json (if available)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download \
+            --pattern "source.json" \
+            --dir dist \
+            --clobber || echo "No existing source.json in latest release; creating a new manifest."
+
+      - name: Generate / Update AltStore & SideStore source.json
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+        run: |
+          DOWNLOAD_URL="https://github.com/${GH_REPO}/releases/download/${TAG}/${IPA_NAME}"
+          SOURCE_URL="https://github.com/${GH_REPO}/releases/latest/download/source.json"
+          ICON_URL="https://raw.githubusercontent.com/${GH_REPO}/${TAG}/App/Resources/Assets.xcassets/AppIconPreview.imageset/AppIconPreview-Light.png"
+          python3 scripts/generate-altstore-source.py \
+            --version "${MARKETING_VERSION}" \
+            --build-version "${BUILD_VERSION}" \
+            --ipa "dist/${IPA_NAME}" \
+            --download-url "${DOWNLOAD_URL}" \
+            --source-url "${SOURCE_URL}" \
+            --icon-url "${ICON_URL}" \
+            --bundle-id "${BUNDLE_ID}" \
+            --release-notes "NovelNative ${RELEASE_VERSION} (${BUILD_VERSION})" \
+            --output "dist/source.json"
+
+      - name: Publish GitHub Release Assets
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+          DSYM_NAME: ${{ steps.meta.outputs.dsym_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "dist/${IPA_NAME}" \
+              "dist/${IPA_NAME}.sha256" \
+              "dist/${DSYM_NAME}" \
+              "dist/source.json" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "dist/${IPA_NAME}" \
+              "dist/${IPA_NAME}.sha256" \
+              "dist/${DSYM_NAME}" \
+              "dist/source.json" \
+              --title "NovelNative ${RELEASE_VERSION}" \
+              --generate-notes
+          fi

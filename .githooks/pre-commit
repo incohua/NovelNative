@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. 禁止提交构建产物、生成工程或本地敏感文件
+while IFS= read -r -d '' path; do
+    if [[ "$path" =~ (^|/)[^/]+\.xcodeproj(/|$) ]]; then
+        echo "错误：禁止暂存或提交 Xcode 生成工程文件：$path（应由 make generate 生成）" >&2
+        exit 1
+    fi
+    if [[ "$path" =~ (^|/)DerivedData(/|$) ]]; then
+        echo "错误：禁止暂存或提交 DerivedData 构建产物：$path" >&2
+        exit 1
+    fi
+    if [[ "$path" =~ (^|/)\.cache(/|$) ]]; then
+        echo "错误：禁止暂存或提交构建缓存目录：$path" >&2
+        exit 1
+    fi
+    if [[ "$path" =~ \.local\.xcconfig$ ]]; then
+        echo "错误：禁止暂存或提交本地私有配置文件：$path" >&2
+        exit 1
+    fi
+    if [[ "$path" =~ (^|/)\.mobilebuildmcp(/|$) ]]; then
+        echo "错误：禁止暂存或提交本地调试缓存目录：$path" >&2
+        exit 1
+    fi
+    base_name="${path##*/}"
+    if [[ "$base_name" == ".env" || ( "$base_name" == .env.* && "$base_name" != ".env.example" ) ]]; then
+        echo "错误：禁止暂存或提交环境变量敏感文件：$path" >&2
+        exit 1
+    fi
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+# 2. 检查 Git 提交邮箱是否为 GitHub noreply 隐私邮箱
+user_email="$(git config user.email || true)"
+if [[ -z "$user_email" || "$user_email" != *users.noreply.github.com ]]; then
+    echo "错误：当前 Git user.email ('$user_email') 未使用 GitHub noreply 隐私邮箱。" >&2
+    echo "请运行：git config user.email \"<id>+<username>@users.noreply.github.com\"" >&2
+    exit 1
+fi
+
+# 3. 密钥泄漏扫描
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --staged --redact --no-banner
+else
+    echo "警告：未检测到 gitleaks，已跳过密钥泄漏扫描。" >&2
+fi
+
+# 4. 对已暂存的 Swift 文件执行严格格式与规则检查
+staged_swift=()
+while IFS= read -r -d '' file; do
+    staged_swift+=("$file")
+done < <(git diff --cached --name-only -z --diff-filter=ACM -- '*.swift')
+
+if [[ -n "${staged_swift+set}" ]]; then
+    swift format lint --strict --parallel "${staged_swift[@]}"
+    python3 .github/scripts/check-code-rules.py "${staged_swift[@]}"
+fi

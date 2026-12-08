@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions / 社区讨论与问答
+    url: https://github.com/incohua/novelnative/discussions
+    about: 使用疑问、侧载安装交流、第三方兼容服务讨论或开放式想法
+  - name: Security Advisories / 私密安全漏洞报告
+    url: https://github.com/incohua/novelnative/security/advisories/new
+    about: 涉及凭据、钥匙串或安全边界的漏洞请勿发公开 Issue，请在此私密提交

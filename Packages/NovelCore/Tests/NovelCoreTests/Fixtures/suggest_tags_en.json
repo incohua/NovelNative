@@ -1,0 +1,14 @@
+{
+  "tags": [
+    {
+      "tag": "1girl",
+      "count": 10000,
+      "confidence": 0.99
+    },
+    {
+      "tag": "silver hair",
+      "count": 8420,
+      "confidence": 0.94
+    }
+  ]
+}

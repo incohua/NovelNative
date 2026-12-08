@@ -1,0 +1,3 @@
+# 项目工具版本锁定：`make bootstrap`（即 mise install）安装
+[tools]
+xcodegen = "2.49.0"

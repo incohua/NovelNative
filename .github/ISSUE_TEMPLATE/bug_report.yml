@@ -1,0 +1,96 @@
+name: Bug Report / 问题报告
+description: 报告应用故障、崩溃、异常交互或接口兼容问题 / Report a bug or unexpected behavior
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有相同 Issue。
+        **隐私提醒**：请勿在公开 Issue 中粘贴任何 API Token（`pst-...`）、第三方服务私有地址/密钥或个人提示词原文。
+
+  - type: input
+    id: app-version
+    attributes:
+      label: App Version / 应用版本
+      description: 应用版本号与构建号（可在「设置 → 关于」点击复制）
+      placeholder: "0.1.0 (1)"
+    validations:
+      required: true
+
+  - type: input
+    id: ios-version
+    attributes:
+      label: iOS Version / 系统版本
+      description: 设备的 iOS / iPadOS 版本
+      placeholder: "26.0"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device / 设备型号
+      description: iPhone 或 iPad 型号（或模拟器型号）
+      placeholder: "iPhone 17 Pro"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Install Channel / 安装渠道
+      description: 你是如何安装当前版本应用的？
+      options:
+        - GitHub Release / IPA
+        - AltStore / SideStore
+        - Debug / Xcode
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: endpoint-type
+    attributes:
+      label: Endpoint Type / 服务端类型
+      description: 仅选择服务端类型，请勿填写私有中转地址或密钥
+      options:
+        - Official NovelAI
+        - Custom (NovelAI-compatible)
+        - Custom (OpenAI Images)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened / 问题描述
+      description: 简述实际发生的现象与你的预期行为
+      placeholder: 请描述触发时的表现，以及你原本期望的结果……
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      description: 按顺序列出最小复现步骤
+      placeholder: |
+        1. 打开「……」页面
+        2. 点击「……」
+        3. 观察到……
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized Diagnostics / 脱敏诊断信息（可选）
+      description: |
+        可通过「设置 → 关于 → 导出脱敏诊断报告」（Settings → About → Export Sanitized Diagnostics）复制或分享本地生成的脱敏摘要并粘贴到此处。
+        ⚠️ 警告：绝对不要粘贴 API Token（`pst-...`）、Authorization 请求头、自定义私有密钥/地址或原始提示词！
+      placeholder: 在此粘贴脱敏后的诊断摘要（如无请留空）……
+      render: text
+    validations:
+      required: false

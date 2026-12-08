@@ -1,0 +1,106 @@
+# Xcode 工程的唯一来源。改完运行 `make generate`；生成的 .xcodeproj 不入库。
+name: NovelNative
+
+options:
+  bundleIdPrefix: com.incohua
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+  groupSortPosition: top
+  # XcodeGen 2.49 默认将 .icon 标为 wrapper.icon，修正为 Xcode 26 原生 Icon Composer 类型以交给 actool 编译；
+  # 同时将全仓统一锁文件注入生成工程，确保 xcodebuild 启用 -onlyUsePackageVersionsFromResolvedFile 时零漂移。
+  postGenCommand: >-
+    /usr/bin/sed -i '' 's/lastKnownFileType = wrapper.icon;/lastKnownFileType = folder.iconcomposer.icon;/g'
+    NovelNative.xcodeproj/project.pbxproj &&
+    /bin/mkdir -p NovelNative.xcodeproj/project.xcworkspace/xcshareddata/swiftpm &&
+    /bin/cp Packages/NovelCore/Package.resolved NovelNative.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # 签名团队只写在本机：Xcode 里选 Team，或用未入库的 *.local.xcconfig
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  NovelCore:
+    path: Packages/NovelCore
+  Nuke:
+    url: https://github.com/kean/Nuke.git
+    from: 13.0.0
+  CHTCollectionViewWaterfallLayout:
+    url: https://github.com/chiahsien/CHTCollectionViewWaterfallLayout.git
+    exactVersion: 1.0.1
+
+targets:
+  NovelNative:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: NovelCore
+      - package: Nuke
+        product: Nuke
+      - package: Nuke
+        product: NukeUI
+      - package: CHTCollectionViewWaterfallLayout
+        product: CHTCollectionViewWaterfallLayout
+    configFiles:
+      Debug: App/Configuration/Signing.xcconfig
+      Release: App/Configuration/SigningRelease.xcconfig
+    settings:
+      base:
+        CODE_SIGN_IDENTITY: $(inherited)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: App/Resources/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: NovelNative
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存生成的图像到系统相册
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
+          UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        # Swift 6.2 起的并发默认值：App 目标默认跑在主线程，显式 @concurrent 才离开
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+
+  NovelNativeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: App/Tests
+    dependencies:
+      - target: NovelNative
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.incohua.novelnative.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+
+schemes:
+  NovelNative:
+    build:
+      targets:
+        NovelNative: all
+    test:
+      gatherCoverageData: true
+      coverageTargets:
+        - NovelNative
+        - package: NovelCore/NovelCore
+      targets:
+        - NovelNativeTests
+        - package: NovelCore/NovelCoreTests

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+msg_file="${1:?缺少提交说明文件路径}"
+subject=""
+
+while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if [[ -z "$line" || "$line" == \#* ]]; then
+        continue
+    fi
+    subject="$line"
+    break
+done < "$msg_file"
+
+if [[ -z "$subject" ]]; then
+    echo "错误：提交说明不能为空。" >&2
+    exit 1
+fi
+
+bypass_pattern='^(Merge |Revert |fixup! |squash! )'
+if [[ "$subject" =~ $bypass_pattern ]]; then
+    exit 0
+fi
+
+conventional_pattern='^(feat|fix|refactor|test|docs|build|chore)\([a-z0-9-]+\): .+'
+if [[ ! "$subject" =~ $conventional_pattern ]]; then
+    echo "错误：提交信息格式不符合项目规范：$subject" >&2
+    echo "请使用：<type>(<scope>): <中文描述>" >&2
+    echo "允许的 type：feat | fix | refactor | test | docs | build | chore" >&2
+    echo "示例：refactor(generate): 收敛魔法提示词与错误状态机" >&2
+    exit 1
+fi

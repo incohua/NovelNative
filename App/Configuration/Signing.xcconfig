@@ -1,0 +1,3 @@
+// App Target 默认标识与签名基线；Debug 模拟器与未配置本机真机签名时均使用此默认设置。
+PRODUCT_BUNDLE_IDENTIFIER = com.incohua.novelnative
+CODE_SIGN_IDENTITY = iPhone Developer

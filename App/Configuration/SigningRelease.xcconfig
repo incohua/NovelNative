@@ -1,0 +1,7 @@
+#include "Signing.xcconfig"
+#include? "../../Config/adhoc.local.xcconfig"
+
+// 模拟器编译始终保持免描述文件自动签名，避免本机真机描述文件阻塞模拟器 Release 构建。
+CODE_SIGN_STYLE[sdk=iphonesimulator*] = Automatic
+CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = -
+PROVISIONING_PROFILE_SPECIFIER[sdk=iphonesimulator*] =

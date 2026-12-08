@@ -1,0 +1,44 @@
+name: Feature Request / 功能建议
+description: 提出新功能、体验改进或图像生成工作流建议 / Suggest a feature or improvement
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        NovelNative 专注于 **NovelAI 及兼容接口的 iOS 原生图像生成体验**（不包含故事写作与 TTS）。
+        提交前请先搜索现有 Issue 或 [Discussions](https://github.com/incohua/novelnative/discussions)。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem or Motivation / 需求背景与场景
+      description: 你希望解决什么问题，或在什么使用场景下需要该功能？
+      placeholder: 描述你在使用过程中遇到的痛点或想提升的流程……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: 简述你理想中的交互方式或功能形态
+      placeholder: 期望在什么位置、以怎样的交互完成该操作……
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 其他替代方案（可选）
+      description: 是否有其他备选实现或目前使用的临时替代方式？
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / 补充说明（可选）
+      description: 相关参考、截图或 NovelAI OpenAPI 接口说明（请勿包含个人 Token 或隐私提示词）
+    validations:
+      required: false

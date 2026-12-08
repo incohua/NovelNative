@@ -1,0 +1,99 @@
+{
+  "action": "generate",
+  "input": "1girl, city lights, very aesthetic, masterpiece, no text",
+  "model": "nai-diffusion-5-full",
+  "parameters": {
+    "cfg_rescale": 0.0,
+    "deliberate_euler_ancestral_bug": false,
+    "director_reference_descriptions": [
+      {
+        "caption": {
+          "base_caption": "character_mainoutfit",
+          "char_captions": []
+        },
+        "legacy_uc": false
+      },
+      {
+        "caption": {
+          "base_caption": "character&style_anyoutfit",
+          "char_captions": []
+        },
+        "legacy_uc": false
+      },
+      {
+        "caption": {
+          "base_caption": "style",
+          "char_captions": []
+        },
+        "legacy_uc": false
+      },
+      {
+        "caption": {
+          "base_caption": "costume",
+          "char_captions": []
+        },
+        "legacy_uc": false
+      }
+    ],
+    "director_reference_images": [
+      "AQ==",
+      "Ag==",
+      "Aw==",
+      "BA=="
+    ],
+    "director_reference_information_extracted": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "director_reference_secondary_strength_values": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "director_reference_strength_values": [
+      1.5,
+      1.0,
+      2.5,
+      -0.5
+    ],
+    "dynamic_thresholding": false,
+    "height": 1216,
+    "image_format": "png",
+    "legacy": false,
+    "legacy_v3_extend": false,
+    "n_samples": 1,
+    "negative_prompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+    "noise_schedule": "karras",
+    "params_version": 4,
+    "prefer_brownian": true,
+    "sampler": "k_euler_ancestral",
+    "scale": 5.0,
+    "seed": 505,
+    "steps": 28,
+    "straight_alpha": true,
+    "tag_hint_qt": 1,
+    "tag_hint_uc_preset": 2,
+    "v4_negative_prompt": {
+      "caption": {
+        "base_caption": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+        "char_captions": []
+      },
+      "legacy_uc": false,
+      "use_coords": false,
+      "use_order": true
+    },
+    "v4_prompt": {
+      "caption": {
+        "base_caption": "1girl, city lights, very aesthetic, masterpiece, no text",
+        "char_captions": []
+      },
+      "legacy_uc": false,
+      "use_coords": false,
+      "use_order": true
+    },
+    "width": 832
+  }
+}

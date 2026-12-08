@@ -1,0 +1,23 @@
+{
+  "tier": 3,
+  "active": true,
+  "expiresAt": 1798761600,
+  "isGracePeriod": false,
+  "perks": {
+    "maxPriorityActions": 1000,
+    "startPriority": 10,
+    "contextTokens": 8192,
+    "unlimitedMaxPriority": true,
+    "moduleTrainingSteps": 10000
+  },
+  "trainingStepsLeft": {
+    "fixedTrainingStepsLeft": 8500,
+    "purchasedTrainingSteps": 1500
+  },
+  "usage": {
+    "isNegative": false,
+    "percent": 100,
+    "purchasedPercent": 0,
+    "timeUntilNextPercent": 0
+  }
+}

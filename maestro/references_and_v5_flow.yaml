@@ -1,0 +1,65 @@
+appId: com.incohua.novelnative
+---
+- launchApp:
+    clearState: true
+    arguments:
+      uiTestingMock: "true"
+- assertVisible:
+    id: "generate.positivePromptButton"
+# 1. 切换至 V5 模型并验证精准参考与图生图分段切换
+- tapOn:
+    id: "generate.modelMenu"
+- tapOn: "V5 Full"
+- tapOn:
+    id: "generate.attachmentsMenu"
+- tapOn: "参考图设置…"
+- assertVisible:
+    id: "references.modePicker"
+- tapOn: "图生图"
+- tapOn: "精准参考"
+- tapOn:
+    id: "references.doneButton"
+# 2. 切回 V4.5 验证风格参考模式可用，再进入多角色面板添加角色并回显
+- tapOn:
+    id: "generate.modelMenu"
+- tapOn: "V4.5 Full"
+- tapOn:
+    id: "generate.attachmentsMenu"
+- tapOn: "参考图设置…"
+- assertVisible:
+    id: "references.modePicker"
+- tapOn: "风格参考"
+- tapOn:
+    id: "references.doneButton"
+- tapOn:
+    id: "generate.attachmentsMenu"
+- tapOn: "多角色…"
+- assertVisible:
+    id: "multiCharacter.doneButton"
+- scrollUntilVisible:
+    element:
+      id: "multiCharacter.autoPositionsToggle"
+    direction: DOWN
+- scrollUntilVisible:
+    element:
+      id: "multiCharacter.addCharacterButton"
+    direction: DOWN
+- tapOn:
+    id: "multiCharacter.addCharacterButton"
+- tapOn:
+    id: "multiCharacter.doneButton"
+# 3. 切回 V5 提交生成并校验成图回显
+- tapOn:
+    id: "generate.modelMenu"
+- tapOn: "V5 Full"
+- tapOn:
+    id: "generate.positivePromptButton"
+- inputText: "1girl, rooftop sunset"
+- tapOn:
+    id: "generate.doneEditingButton"
+- tapOn:
+    id: "generate.submitButton"
+- assertVisible:
+    id: "generate.shareButton"
+- assertVisible:
+    id: "generate.moreActionsMenu"

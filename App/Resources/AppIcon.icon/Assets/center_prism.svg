@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="prismCore" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EEF3FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#prismCore)" d="
+    M 512,364
+    C 524,458 566,500 660,512
+    C 566,524 524,566 512,660
+    C 500,566 458,524 364,512
+    C 458,500 500,458 512,364
+    Z
+  "/>
+</svg>

@@ -1,0 +1,43 @@
+# macOS
+.DS_Store
+
+# Xcode：工程文件由 XcodeGen 从 project.yml 生成，不入库
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+.cache/
+*.xcresult
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# 本地密钥与个人配置（绝不入库）
+*.local.xcconfig
+.env
+.env.*
+!.env.example
+mise.local.toml
+.mise.local.toml
+
+# 本地工具与 AI 工作流目录（不入公开库）
+.trellis/
+.claude/
+.cursor/
+.agents/
+.agent/
+.gemini/
+.dsh/
+.mobilebuildmcp/
+.stitch/
+skills-lock.json
+
+# 本地并行开发 worktree 与 UI 测试运行产物
+.worktrees/
+.maestro/
+
+# 本地草稿与设计文件
+design/
+HANDOFF.*.md

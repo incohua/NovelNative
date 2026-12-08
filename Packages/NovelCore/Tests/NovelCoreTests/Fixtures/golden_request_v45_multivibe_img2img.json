@@ -1,0 +1,76 @@
+{
+  "action": "img2img",
+  "input": "1girl, autumn forest, location, very aesthetic, masterpiece, no text",
+  "model": "nai-diffusion-4-5-full",
+  "parameters": {
+    "cfg_rescale": 0.0,
+    "color_correct": true,
+    "deliberate_euler_ancestral_bug": false,
+    "dynamic_thresholding": false,
+    "extra_noise_seed": 2002,
+    "height": 1216,
+    "image": "ECA=",
+    "image_format": "png",
+    "legacy": false,
+    "legacy_v3_extend": false,
+    "n_samples": 1,
+    "negative_prompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+    "noise": 0.05,
+    "noise_schedule": "karras",
+    "normalize_reference_strength_multiple": true,
+    "params_version": 3,
+    "prefer_brownian": true,
+    "qualityToggle": true,
+    "reference_image_multiple": [
+      "AQ==",
+      "Ag==",
+      "Aw==",
+      "BA==",
+      "BQ==",
+      "Bg=="
+    ],
+    "reference_information_extracted_multiple": [
+      1.0,
+      0.9,
+      0.8,
+      0.7,
+      0.6,
+      0.5
+    ],
+    "reference_strength_multiple": [
+      0.6,
+      0.5,
+      0.4,
+      0.4,
+      0.3,
+      0.2
+    ],
+    "sampler": "k_euler_ancestral",
+    "scale": 5.0,
+    "seed": 2001,
+    "steps": 28,
+    "strength": 0.55,
+    "tag_hint_qt": 1,
+    "tag_hint_uc_preset": 2,
+    "ucPreset": 0,
+    "v4_negative_prompt": {
+      "caption": {
+        "base_caption": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page",
+        "char_captions": []
+      },
+      "legacy_uc": false,
+      "use_coords": false,
+      "use_order": true
+    },
+    "v4_prompt": {
+      "caption": {
+        "base_caption": "1girl, autumn forest, location, very aesthetic, masterpiece, no text",
+        "char_captions": []
+      },
+      "legacy_uc": false,
+      "use_coords": false,
+      "use_order": true
+    },
+    "width": 832
+  }
+}

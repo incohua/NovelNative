@@ -1,0 +1,100 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.96500,0.96500,0.98800,1.00000",
+      "display-p3:0.86700,0.87800,0.94500,1.00000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.12500,0.13300,0.20800,1.00000",
+          "display-p3:0.05500,0.05900,0.10600,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "blur-material": 0.75,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "center_prism.svg",
+          "name": "Center Prism Star"
+        }
+      ],
+      "lighting": "combined",
+      "name": "Center Prism",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      }
+    },
+    {
+      "blur-material": 0.52,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "petal_amber.svg",
+          "name": "Peach Petal"
+        },
+        {
+          "glass": true,
+          "image-name": "petal_violet.svg",
+          "name": "Violet Petal"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Upper Petals",
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.36
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.32
+      }
+    },
+    {
+      "blur-material": 0.36,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "petal_sakura.svg",
+          "name": "Sakura Petal"
+        },
+        {
+          "glass": true,
+          "image-name": "petal_iris.svg",
+          "name": "Iris Petal"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Lower Petals",
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.36
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.28
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

@@ -1,0 +1,33 @@
+appId: com.incohua.novelnative
+---
+- launchApp:
+    clearState: true
+    arguments:
+      uiTestingMock: "true"
+- assertVisible:
+    id: "generate.positivePromptButton"
+- tapOn:
+    id: "generate.positivePromptButton"
+- inputText: "1girl, silver hair"
+- tapOn:
+    id: "generate.doneEditingButton"
+- tapOn:
+    id: "generate.submitButton"
+- assertVisible: "分享"
+- tapOn: "图库"
+- assertVisible: "选择"
+- assertNotVisible: "V4.5"
+- assertNotVisible: "V5"
+- assertVisible: "标签"
+- tapOn: "作品，1girl, silver hair"
+- assertVisible: "返回"
+- assertVisible: "编辑标签"
+- tapOn: "编辑标签"
+- tapOn: "搜索或新建标签"
+- inputText: "测试标签"
+- tapOn: "添加"
+- tapOn: "完成"
+- assertVisible: "#测试标签"
+- tapOn: "同款生成"
+- tapOn: "编辑正向提示词"
+- assertVisible: "1girl, silver hair"

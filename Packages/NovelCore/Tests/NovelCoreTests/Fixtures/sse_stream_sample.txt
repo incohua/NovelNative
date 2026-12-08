@@ -1,0 +1,6 @@
+: keep-alive
+
+data: {"event_type":"intermediate","samp_ix":0,"step_ix":4,"gen_id":101,"sigma":5.25,"image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="}
+
+data: {"event_type":"final","samp_ix":0,"step_ix":28,"gen_id":101,"sigma":0.0,"image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="}
+
