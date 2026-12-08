@@ -106,9 +106,9 @@ jobs:
           path: |
             Packages/NovelCore/.build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
+          key: spm-core-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-
+            spm-core-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-
 
       - name: Lint Swift Sources
         run: make lint
@@ -123,7 +123,7 @@ jobs:
           path: |
             Packages/NovelCore/.build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-core-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
+          key: spm-core-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'Packages/NovelCore/Package.swift') }}-${{ github.sha }}
 
   app-test:
     name: App Build & Simulator Unit Tests
@@ -174,9 +174,9 @@ jobs:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
             .cache/DerivedData/Build/Products
-          key: xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
+          key: xcode-dd-debug-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
           restore-keys: |
-            xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-
+            xcode-dd-debug-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-
 
       - name: Lint Swift Sources
         if: needs.fast-gate.outputs.run_core != 'true'
@@ -222,7 +222,7 @@ jobs:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
             .cache/DerivedData/Build/Products
-          key: xcode-dd-debug-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
+          key: xcode-dd-debug-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
 
   ci-gate:
     name: CI Gate

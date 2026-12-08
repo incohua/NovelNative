@@ -25,6 +25,9 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "OpenAI", package: "OpenAI"),
+            ],
+            linkerSettings: [
+                .linkedFramework("CoreFoundation")
             ]
         ),
         .testTarget(

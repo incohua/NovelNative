@@ -91,9 +91,7 @@ jobs:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
             .cache/DerivedData/Build/Products
-          key: xcode-dd-release-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
-          restore-keys: |
-            xcode-dd-release-v1-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-
+          key: xcode-dd-release-v2-${{ github.repository }}-${{ runner.os }}-${{ env.XCODE_VER }}-${{ hashFiles('Packages/NovelCore/Package.resolved', 'project.yml') }}-${{ github.sha }}
 
       - name: Generate Xcode Project
         run: make generate
