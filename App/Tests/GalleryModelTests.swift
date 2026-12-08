@@ -955,12 +955,21 @@ struct GalleryModelTests {
         )
         settings.clearGalleryStorage()
 
-        // 等待后台异步任务完成并验证无幽灵记录、无残留文件、无报错
-        for _ in 0..<40 {
+        // 等待所有后台异步写盘、清空与容量重算任务完全收敛后再断言，杜绝提前跳出循环导致的时序竞态
+        for _ in 0..<200 {
             let bytes = (try? diskStore.totalAllocatedBytes()) ?? -1
-            if bytes == 0 && settings.storageBytes == 0 && gallery.records.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(15))
+            if gallery.pendingDiskOperationCount == 0
+                && !settings.hasPendingStorageUsageReload
+                && bytes == 0
+                && settings.storageBytes == 0
+                && gallery.records.isEmpty
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
         }
+        #expect(gallery.pendingDiskOperationCount == 0)
+        #expect(!settings.hasPendingStorageUsageReload)
         #expect(gallery.records.isEmpty)
         #expect(settings.errorMessage == nil)
         #expect(settings.storageBytes == 0)

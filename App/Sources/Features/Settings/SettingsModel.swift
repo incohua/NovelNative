@@ -163,13 +163,18 @@ final class SettingsModel {
         catalogPacks.load()
     }
 
+    @ObservationIgnored internal var hasPendingStorageUsageReload: Bool {
+        storageUsageTask != nil
+    }
+
     func reloadStorageUsage() {
         if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
             storageUsageTask?.cancel()
             storageUsageTask = Task { [weak self] in
                 let bytes = await Self.computeDiskStorageBytes(store: diskStore)
-                guard !Task.isCancelled else { return }
-                self?.storageBytes = bytes
+                guard !Task.isCancelled, let self else { return }
+                self.storageBytes = bytes
+                self.storageUsageTask = nil
             }
             return
         }

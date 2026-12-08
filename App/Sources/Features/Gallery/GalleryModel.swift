@@ -67,6 +67,7 @@ final class GalleryModel {
     private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
     private var clearGeneration: UInt64 = 0
+    @ObservationIgnored internal private(set) var pendingDiskOperationCount = 0
     private var deferredSaveTask: Task<Void, Never>?
     private var pendingRollbackFileNames: [String] = []
     private var pendingDeferredInsertedRecords: [GalleryRecord] = []
@@ -215,7 +216,13 @@ final class GalleryModel {
         if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
             let baseTimestamp = Date.now
             let generation = clearGeneration
+            pendingDiskOperationCount += 1
             Task { [weak self] in
+                defer {
+                    if let self {
+                        self.pendingDiskOperationCount = max(0, self.pendingDiskOperationCount - 1)
+                    }
+                }
                 let prepared = await Self.prepareAndWriteDiskBatch(
                     images: images,
                     recordIDs: recordIDs,
@@ -912,7 +919,13 @@ final class GalleryModel {
         GalleryImagePipeline.clearAllCaches()
 
         if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
+            pendingDiskOperationCount += 1
             Task { [weak self] in
+                defer {
+                    if let self {
+                        self.pendingDiskOperationCount = max(0, self.pendingDiskOperationCount - 1)
+                    }
+                }
                 await Self.removeAllFilesOnDisk(store: diskStore)
                 self?.onStorageMutated?()
             }
