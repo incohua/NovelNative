@@ -80,13 +80,13 @@ jobs:
         uses: jdx/mise-action@v4
 
       - name: Cache SwiftPM Source Checkouts
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .cache/spm
           key: spm-src-v1-${{ hashFiles('Packages/NovelCore/Package.resolved') }}
 
       - name: Cache Xcode Release DerivedData
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
