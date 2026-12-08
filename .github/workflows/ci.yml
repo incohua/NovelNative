@@ -41,7 +41,7 @@ jobs:
 
       - name: Cache gitleaks CLI
         id: cache-gitleaks
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/gitleaks-8.30.1
           key: tool-gitleaks-linux-x64-8.30.1
@@ -101,7 +101,7 @@ jobs:
 
       - name: Restore NovelCore SwiftPM Cache
         id: cache-core
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             Packages/NovelCore/.build
@@ -118,7 +118,7 @@ jobs:
 
       - name: Save NovelCore SwiftPM Cache (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-core.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: |
             Packages/NovelCore/.build
@@ -162,14 +162,14 @@ jobs:
         uses: jdx/mise-action@v4
 
       - name: Cache SwiftPM Source Checkouts
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .cache/spm
           key: spm-src-v1-${{ hashFiles('Packages/NovelCore/Package.resolved') }}
 
       - name: Restore Xcode Debug DerivedData Cache
         id: cache-dd
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
@@ -217,7 +217,7 @@ jobs:
 
       - name: Save Xcode Debug DerivedData Cache (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-dd.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: |
             .cache/DerivedData/Build/Intermediates.noindex
