@@ -397,40 +397,42 @@ struct GalleryModelTests {
         }
 
         let now = try makeDate(year: 2026, month: 12, day: 3)
+        let sep = " – "
 
         // 同一天：今天 / 昨天 / 当年日期 / 往年日期（同一天内早晚时刻不影响）
         #expect(
             title(
                 try makeDate(year: 2026, month: 12, day: 3, hour: 1),
-                try makeDate(year: 2026, month: 12, day: 3, hour: 23), now: now) == "今天")
+                try makeDate(year: 2026, month: 12, day: 3, hour: 23), now: now) == String(localized: "今天"))
         #expect(
             title(try makeDate(year: 2026, month: 12, day: 2), try makeDate(year: 2026, month: 12, day: 2), now: now)
-                == "昨天")
+                == String(localized: "昨天"))
         #expect(
             title(try makeDate(year: 2026, month: 10, day: 9), try makeDate(year: 2026, month: 10, day: 9), now: now)
-                == "10月9日")
+                == String(localized: "\("10")月\("9")日"))
         #expect(
             title(try makeDate(year: 2025, month: 11, day: 15), try makeDate(year: 2025, month: 11, day: 15), now: now)
-                == "2025年11月15日")
+                == String(localized: "\("2025")年\("11")月\("15")日"))
 
         // 同月跨日、跨月、跨年；范围内包含今天时仍使用日期而非「今天」
         #expect(
             title(try makeDate(year: 2026, month: 12, day: 1), try makeDate(year: 2026, month: 12, day: 3), now: now)
-                == "12月1日 – 3日")
+                == String(localized: "\("12")月\("1")日") + sep + String(localized: "\("3")日"))
         #expect(
             title(try makeDate(year: 2026, month: 11, day: 28), try makeDate(year: 2026, month: 12, day: 3), now: now)
-                == "11月28日 – 12月3日")
+                == String(localized: "\("11")月\("28")日") + sep + String(localized: "\("12")月\("3")日"))
         #expect(
             title(try makeDate(year: 2025, month: 12, day: 28), try makeDate(year: 2026, month: 1, day: 2), now: now)
-                == "2025年12月28日 – 2026年1月2日")
+                == String(localized: "\("2025")年\("12")月\("28")日") + sep
+                + String(localized: "\("2026")年\("1")月\("2")日"))
         // 往年同一年内跨月：仅起点带年份
         #expect(
             title(try makeDate(year: 2025, month: 10, day: 3), try makeDate(year: 2025, month: 11, day: 15), now: now)
-                == "2025年10月3日 – 11月15日")
+                == String(localized: "\("2025")年\("10")月\("3")日") + sep + String(localized: "\("11")月\("15")日"))
         // 往年的同月范围带年份
         #expect(
             title(try makeDate(year: 2025, month: 11, day: 3), try makeDate(year: 2025, month: 11, day: 15), now: now)
-                == "2025年11月3日 – 15日")
+                == String(localized: "\("2025")年\("11")月\("3")日") + sep + String(localized: "\("15")日"))
     }
 
     @Test("多选态横滑连续范围勾选支持正向扩展、回拉干净收缩、跨锚点反转与取消勾选")

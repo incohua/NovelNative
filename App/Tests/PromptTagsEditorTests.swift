@@ -93,10 +93,11 @@ struct PromptTagsEditorTests {
             badge: "1.2",
             isDisabled: true
         )
+        let disabledText = String(localized: "已临时禁用")
         #expect(disabledLabel.contains("serafuku"))
         #expect(disabledLabel.contains("水手服"))
         #expect(disabledLabel.contains("1.2"))
-        #expect(disabledLabel.contains("已临时禁用"))
+        #expect(disabledLabel.contains(disabledText))
 
         let enabledLabel = PromptTagListView.accessibilityLabel(
             for: "serafuku",
@@ -104,7 +105,7 @@ struct PromptTagsEditorTests {
             badge: nil,
             isDisabled: false
         )
-        #expect(!enabledLabel.contains("已临时禁用"))
+        #expect(!enabledLabel.contains(disabledText))
     }
 
     @Test("联想胶囊无障碍保留翻译与引擎信息，本地词库不附加引擎名")
@@ -135,7 +136,7 @@ struct PromptTagsEditorTests {
             source: .machineTranslation
         )
         let fallbackLabel = PromptTagSuggestionStripView.accessibilityLabel(for: translatedWithoutEngine)
-        #expect(fallbackLabel == "starry sky，星空，自动翻译")
+        #expect(fallbackLabel == "starry sky，星空，\(String(localized: "自动翻译"))")
 
         let catalog = TagSuggestion(
             tag: "silver hair",

@@ -144,7 +144,7 @@ struct CatalogPacksSettingsModelTests {
         )
         await twoInstalled.refreshStatuses()
         #expect(twoInstalled.installedPackCount == 2)
-        #expect(twoInstalled.summary == String(localized: "已装 2 项"))
+        #expect(twoInstalled.summary == String(localized: "已装 \(2) 项"))
 
         let verifying = TestModelFactory.makeCatalogPacksSettingsModel(
             fullCatalogPack: installedPack,

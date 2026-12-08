@@ -231,7 +231,7 @@ struct Img2PromptModelTests {
 
         if case .failed(let message, let kind) = visionFailModel.phase {
             #expect(kind == .visionNotSupported)
-            #expect(message.contains("多模态"))
+            #expect(message == APIErrorMessage.message(forLLMError: .visionNotSupported))
         } else {
             Issue.record("预期进入 .visionNotSupported 失败态，实际为 \(visionFailModel.phase)")
         }

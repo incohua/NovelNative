@@ -238,7 +238,7 @@ struct SettingsModelTests {
         badPathDraft.token = "sk-test"
         await model.testConnection(for: badPathDraft)
         if case .failed(let message) = model.connectionTestResult {
-            #expect(message.localizedStandardContains("路径"))
+            #expect(message == APIErrorMessage.message(for: .http(status: 404, message: nil)))
         } else {
             Issue.record("预期漏填路径返回失败提示")
         }

@@ -81,7 +81,7 @@ struct LLMSettingsModelTests {
         model.load()
         #expect(model.promptConfiguration.hasMigratedLegacyProfilePrompts)
         #expect(model.textTransformPresets.count == 1)
-        #expect(model.textTransformPresets.first?.name == "DeepSeek 系统指令")
+        #expect(model.textTransformPresets.first?.name == String(localized: "\("DeepSeek") 系统指令"))
         #expect(model.textTransformPresets.first?.systemPrompt == "Always output concise Danbooru tags.")
         #expect(try profileStore.profiles().allSatisfy { $0.customSystemPrompt.isEmpty })
 
@@ -255,15 +255,17 @@ struct LLMSettingsModelTests {
         )
 
         // 首次加载：保存 profiles 失败时，迁移标记保持 false，不丢旧数据
+        let expectedFirst = String(localized: "\("DeepSeek") 系统指令")
+        let expectedSecond = "\(expectedFirst) 2"
         model.load()
         #expect(!model.promptConfiguration.hasMigratedLegacyProfilePrompts)
-        #expect(model.textTransformPresets.map(\.name) == ["DeepSeek 系统指令", "DeepSeek 系统指令 2"])
+        #expect(model.textTransformPresets.map(\.name) == [expectedFirst, expectedSecond])
         #expect(model.img2PromptPresets.count == 1)
 
         // 二次加载恢复可写：幂等重试，不重复创建预设并最终完成清理与置位
         model.load()
         #expect(model.promptConfiguration.hasMigratedLegacyProfilePrompts)
-        #expect(model.textTransformPresets.map(\.name) == ["DeepSeek 系统指令", "DeepSeek 系统指令 2"])
+        #expect(model.textTransformPresets.map(\.name) == [expectedFirst, expectedSecond])
         #expect(try failingProfileStore.profiles().allSatisfy { $0.customSystemPrompt.isEmpty })
     }
 

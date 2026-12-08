@@ -204,9 +204,10 @@ struct RecipeManagementTests {
         )
         model.selectStylePreset(source.id)
 
+        let copySuffix = String(localized: "副本")
         let firstCopy = try #require(model.duplicateStylePreset(id: source.id))
         #expect(firstCopy.id != source.id)
-        #expect(firstCopy.name == "赛博夜景 副本")
+        #expect(firstCopy.name == "赛博夜景 \(copySuffix)")
         #expect(firstCopy.positivePrompt == source.positivePrompt)
         #expect(firstCopy.negativePrompt == source.negativePrompt)
         #expect(firstCopy.coverImageFileName == "shared-cover.jpg")
@@ -217,15 +218,15 @@ struct RecipeManagementTests {
         #expect(model.activeStylePresetID == source.id)
 
         let secondCopy = try #require(model.duplicateStylePreset(id: source.id))
-        #expect(secondCopy.name == "赛博夜景 副本 2")
+        #expect(secondCopy.name == "赛博夜景 \(copySuffix) 2")
 
         let batchCopies = model.duplicateStylePresets(ids: [source.id, standalone.id])
         #expect(batchCopies.count == 2)
-        #expect(batchCopies.map(\.name).contains("赛博夜景 副本 3"))
-        #expect(batchCopies.map(\.name).contains("孤立配方 副本"))
+        #expect(batchCopies.map(\.name).contains("赛博夜景 \(copySuffix) 3"))
+        #expect(batchCopies.map(\.name).contains("孤立配方 \(copySuffix)"))
 
         // 删除源配方与孤立配方及其副本：shared-cover/shared-vibe 仍被 firstCopy/secondCopy 引用而保留，orphan-cover 应被清理
-        let standaloneCopyID = try #require(batchCopies.first { $0.name == "孤立配方 副本" }?.id)
+        let standaloneCopyID = try #require(batchCopies.first { $0.name == "孤立配方 \(copySuffix)" }?.id)
         model.deleteStylePresets(ids: [source.id, standalone.id, standaloneCopyID])
 
         #expect(model.activeStylePresetID == nil)
