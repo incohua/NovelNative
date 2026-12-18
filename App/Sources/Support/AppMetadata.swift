@@ -62,7 +62,7 @@ enum AppMetadata {
         {
             return version
         }
-        return "0.1.0"
+        return "0.1.1"
     }
 
     static func buildNumber(in bundle: Bundle) -> String {
@@ -71,7 +71,7 @@ enum AppMetadata {
         {
             return build
         }
-        return "1"
+        return "2"
     }
 
     static func versionDisplay(in bundle: Bundle) -> String {

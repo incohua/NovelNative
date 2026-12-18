@@ -14,7 +14,7 @@ body:
     attributes:
       label: App Version / 应用版本
       description: 应用版本号与构建号（可在「设置 → 关于」点击复制）
-      placeholder: "0.1.0 (1)"
+      placeholder: "0.1.1 (2)"
     validations:
       required: true
 

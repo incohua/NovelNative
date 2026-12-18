@@ -4,7 +4,7 @@
 
 | 版本 / Version | 是否接收安全修复 / Supported |
 | --- | --- |
-| `0.1.x (beta)` / `main` | 是 / Yes |
+| `0.1.x` / `main` | 是 / Yes |
 
 ## 报告安全漏洞 / Reporting a Vulnerability
 
