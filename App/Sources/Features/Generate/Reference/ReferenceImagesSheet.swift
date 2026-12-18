@@ -25,12 +25,12 @@ struct ReferenceImagesSheet: View {
     @State private var singlePickerItem: PhotosPickerItem?
     @State private var vibePickerItems: [PhotosPickerItem] = []
     @State private var precisePickerItems: [PhotosPickerItem] = []
-    @State private var activeImporter: ImporterKind?
+    @State private var isFileImporterPresented = false
+    @State private var pendingImporterKind: ImporterKind = .vibe
     @State private var activeVibeMaskPayload: VibeMaskEditorPayload?
     @State private var imageLoadTask: Task<Void, Never>?
     @State private var loadErrorMessage: String?
     @State private var selectedDetent: PresentationDetent = .medium
-    @State private var toggleFeedbackCount = 0
     @FocusState private var focusedStrengthItemID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -97,18 +97,9 @@ struct ReferenceImagesSheet: View {
         return modes.isEmpty ? [.img2img] : modes
     }
 
-    private var isFileImporterPresented: Binding<Bool> {
-        Binding(
-            get: { activeImporter != nil },
-            set: { presented in
-                if !presented { activeImporter = nil }
-            }
-        )
-    }
-
     private var importerAllowedTypes: [UTType] {
-        switch activeImporter {
-        case .vibe, nil:
+        switch pendingImporterKind {
+        case .vibe:
             NovelUTTypes.vibeImportTypes
         case .preciseReference:
             NovelUTTypes.preciseReferenceImportTypes
@@ -147,7 +138,8 @@ struct ReferenceImagesSheet: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
                         .accessibilityIdentifier(AccessibilityID.References.modePicker)
                     }
                 }
@@ -180,6 +172,7 @@ struct ReferenceImagesSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成", action: saveChanges)
+                        .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier(AccessibilityID.References.doneButton)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -215,12 +208,10 @@ struct ReferenceImagesSheet: View {
                 imageLoadTask = nil
             }
             .fileImporter(
-                isPresented: isFileImporterPresented,
+                isPresented: $isFileImporterPresented,
                 allowedContentTypes: importerAllowedTypes
             ) { result in
-                let kind = activeImporter ?? .vibe
-                activeImporter = nil
-                switch kind {
+                switch pendingImporterKind {
                 case .vibe:
                     handleVibeFileImportResult(result)
                 case .preciseReference:
@@ -258,7 +249,6 @@ struct ReferenceImagesSheet: View {
                     }
                 }
             }
-            .sensoryFeedback(.selection, trigger: toggleFeedbackCount)
         }
         .presentationSizing(.form)
         .presentationDetents([.medium, .large], selection: $selectedDetent)
@@ -337,7 +327,8 @@ struct ReferenceImagesSheet: View {
                     }
 
                     Button {
-                        activeImporter = .vibe
+                        pendingImporterKind = .vibe
+                        isFileImporterPresented = true
                     } label: {
                         Label("导入 Vibe 文件", systemImage: AppSymbols.folder)
                     }
@@ -386,10 +377,19 @@ struct ReferenceImagesSheet: View {
                     }
                 }
 
-                FormSliderRow(title: "参考强度", value: $draft.vibeItems[itemIndex].strength, range: 0...1, step: 0.05)
+                FormSliderRow(
+                    title: "参考强度",
+                    value: vibeItemBinding(id: itemID, keyPath: \.strength, default: item.strength),
+                    range: 0...1,
+                    step: 0.05
+                )
                 FormSliderRow(
                     title: "信息提取",
-                    value: $draft.vibeItems[itemIndex].informationExtracted,
+                    value: vibeItemBinding(
+                        id: itemID,
+                        keyPath: \.informationExtracted,
+                        default: item.informationExtracted
+                    ),
                     range: 0...1,
                     step: 0.05,
                     isDisabled: item.isEncodingOnly
@@ -414,8 +414,10 @@ struct ReferenceImagesSheet: View {
                         Spacer()
                         if item.hasMask {
                             Button("清除遮罩", systemImage: AppSymbols.clearCircle) {
-                                draft.vibeItems[itemIndex].maskData = nil
-                                draft.vibeItems[itemIndex].maskState = nil
+                                if let liveIndex = draft.vibeItems.firstIndex(where: { $0.id == itemID }) {
+                                    draft.vibeItems[liveIndex].maskData = nil
+                                    draft.vibeItems[liveIndex].maskState = nil
+                                }
                             }
                             .labelStyle(.iconOnly)
                             .foregroundStyle(.secondary)
@@ -424,7 +426,10 @@ struct ReferenceImagesSheet: View {
                     }
 
                     if item.hasMask {
-                        Toggle("裁剪至遮罩区域", isOn: $draft.vibeItems[itemIndex].cropToMask)
+                        Toggle(
+                            "裁剪至遮罩区域",
+                            isOn: vibeItemBinding(id: itemID, keyPath: \.cropToMask, default: item.cropToMask)
+                        )
                     }
                 }
 
@@ -469,7 +474,8 @@ struct ReferenceImagesSheet: View {
                     }
 
                     Button {
-                        activeImporter = .preciseReference
+                        pendingImporterKind = .preciseReference
+                        isFileImporterPresented = true
                     } label: {
                         Label("导入参考包", systemImage: AppSymbols.folder)
                     }
@@ -508,33 +514,31 @@ struct ReferenceImagesSheet: View {
                         maxPixelSize: GalleryImagePipeline.ThumbnailTier.compact.pixelSize
                     )
                 } trailing: {
-                    HStack(spacing: 10) {
-                        Button(
-                            item.isEnabled ? "停用参考图" : "启用参考图",
-                            systemImage: item.isEnabled ? AppSymbols.selectedFilled : AppSymbols.unselectedCircle
-                        ) {
-                            togglePreciseItemEnabled(id: itemID)
-                        }
-                        .labelStyle(.iconOnly)
-                        .font(.title3)
-                        .foregroundStyle(item.isEnabled ? Color.accentColor : Color.secondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle().inset(by: -6))
-                        .buttonStyle(.plain)
-
-                        FormAttachmentRemoveButton(accessibilityLabel: "移除参考图") {
-                            removePreciseItem(id: itemID)
-                        }
+                    FormAttachmentRemoveButton(accessibilityLabel: "移除参考图") {
+                        removePreciseItem(id: itemID)
                     }
                 }
+
+                Toggle(
+                    "启用参考图",
+                    isOn: Binding(
+                        get: { draft.preciseItems.first(where: { $0.id == itemID })?.isEnabled ?? item.isEnabled },
+                        set: { newValue in setPreciseItemEnabled(id: itemID, isEnabled: newValue) }
+                    )
+                )
 
                 Picker(
                     "类型",
                     selection: Binding(
-                        get: { draft.preciseItems[itemIndex].category },
+                        get: {
+                            draft.preciseItems.first(where: { $0.id == itemID })?.category ?? item.category
+                        },
                         set: { newCategory in
-                            draft.preciseItems[itemIndex].category = newCategory
-                            draft.preciseItems[itemIndex].prefersSameOutfit = newCategory.defaultPrefersSameOutfit
+                            guard let liveIndex = draft.preciseItems.firstIndex(where: { $0.id == itemID }) else {
+                                return
+                            }
+                            draft.preciseItems[liveIndex].category = newCategory
+                            draft.preciseItems[liveIndex].prefersSameOutfit = newCategory.defaultPrefersSameOutfit
                         }
                     )
                 ) {
@@ -546,16 +550,23 @@ struct ReferenceImagesSheet: View {
                 .disabled(!item.isEnabled)
 
                 if isV5PreciseModel && item.category.supportsOutfitPreference {
-                    Toggle("保持原服装", isOn: $draft.preciseItems[itemIndex].prefersSameOutfit)
-                        .disabled(!item.isEnabled)
+                    Toggle(
+                        "保持原服装",
+                        isOn: preciseItemBinding(
+                            id: itemID,
+                            keyPath: \.prefersSameOutfit,
+                            default: item.prefersSameOutfit
+                        )
+                    )
+                    .disabled(!item.isEnabled)
                 }
 
-                preciseStrengthRow(itemIndex: itemIndex, itemID: itemID, isDisabled: !item.isEnabled)
+                preciseStrengthRow(itemID: itemID, fallbackStrength: item.strength, isDisabled: !item.isEnabled)
 
                 if !isV5PreciseModel {
                     FormSliderRow(
                         title: "保真度",
-                        value: $draft.preciseItems[itemIndex].fidelity,
+                        value: preciseItemBinding(id: itemID, keyPath: \.fidelity, default: item.fidelity),
                         range: 0...1,
                         step: 0.05,
                         isDisabled: !item.isEnabled
@@ -583,22 +594,59 @@ struct ReferenceImagesSheet: View {
         return list
     }
 
+    private func vibeItemBinding<Value>(
+        id: UUID,
+        keyPath: WritableKeyPath<VibeSourceItem, Value>,
+        default fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { draft.vibeItems.first(where: { $0.id == id })?[keyPath: keyPath] ?? fallback },
+            set: { newValue in
+                guard let liveIndex = draft.vibeItems.firstIndex(where: { $0.id == id }) else { return }
+                draft.vibeItems[liveIndex][keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    private func preciseItemBinding<Value>(
+        id: UUID,
+        keyPath: WritableKeyPath<PreciseReferenceItem, Value>,
+        default fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { draft.preciseItems.first(where: { $0.id == id })?[keyPath: keyPath] ?? fallback },
+            set: { newValue in
+                guard let liveIndex = draft.preciseItems.firstIndex(where: { $0.id == id }) else { return }
+                draft.preciseItems[liveIndex][keyPath: keyPath] = newValue
+            }
+        )
+    }
+
     private func preciseStrengthRow(
-        itemIndex: Int,
         itemID: UUID,
+        fallbackStrength: Double,
         isDisabled: Bool
     ) -> some View {
-        let currentStrength = draft.preciseItems[itemIndex].strength
+        let currentStrength = draft.preciseItems.first(where: { $0.id == itemID })?.strength ?? fallbackStrength
         let sliderBinding = Binding<Double>(
-            get: { min(max(draft.preciseItems[itemIndex].strength, 0.0), preciseStrengthSliderMax) },
-            set: { draft.preciseItems[itemIndex].strength = $0 }
+            get: {
+                let raw = draft.preciseItems.first(where: { $0.id == itemID })?.strength ?? fallbackStrength
+                return min(max(raw, 0.0), preciseStrengthSliderMax)
+            },
+            set: { newValue in
+                guard let liveIndex = draft.preciseItems.firstIndex(where: { $0.id == itemID }) else { return }
+                draft.preciseItems[liveIndex].strength = newValue
+            }
         )
         let directValueBinding = Binding<Double>(
-            get: { draft.preciseItems[itemIndex].strength },
+            get: { draft.preciseItems.first(where: { $0.id == itemID })?.strength ?? fallbackStrength },
             set: { newValue in
-                if newValue.isFinite {
-                    draft.preciseItems[itemIndex].strength = min(max(newValue, -5.0), 5.0)
+                guard newValue.isFinite,
+                    let liveIndex = draft.preciseItems.firstIndex(where: { $0.id == itemID })
+                else {
+                    return
                 }
+                draft.preciseItems[liveIndex].strength = min(max(newValue, -5.0), 5.0)
             }
         )
 
@@ -619,6 +667,7 @@ struct ReferenceImagesSheet: View {
                 .frame(width: 64)
             }
             Slider(value: sliderBinding, in: 0.0...preciseStrengthSliderMax, step: 0.05)
+                .accessibilityLabel("参考强度")
                 .disabled(isDisabled)
         }
         .opacity(isDisabled ? 0.6 : 1.0)
@@ -773,11 +822,12 @@ struct ReferenceImagesSheet: View {
         }
     }
 
-    private func togglePreciseItemEnabled(id itemID: UUID) {
-        guard let idx = draft.preciseItems.firstIndex(where: { $0.id == itemID }) else { return }
-        toggleFeedbackCount += 1
+    private func setPreciseItemEnabled(id itemID: UUID, isEnabled: Bool) {
+        guard let idx = draft.preciseItems.firstIndex(where: { $0.id == itemID }),
+            draft.preciseItems[idx].isEnabled != isEnabled
+        else { return }
         withAnimation(transitionAnimation) {
-            draft.preciseItems[idx].isEnabled.toggle()
+            draft.preciseItems[idx].isEnabled = isEnabled
         }
     }
 

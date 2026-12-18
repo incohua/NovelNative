@@ -97,6 +97,7 @@ enum TestModelFactory {
         applePackStatusProvider: @escaping @Sendable () async -> LanguageAvailability.Status = {
             await AppleNativePromptTranslator.languagePackStatus()
         },
+        localUpscalerModels: any LocalUpscalerModelManaging = InMemoryLocalUpscalerModelStore(),
         userDefaults: UserDefaults? = nil
     ) -> SettingsModel {
         let resolvedDefaults = userDefaults ?? makeTestUserDefaults()
@@ -119,6 +120,9 @@ enum TestModelFactory {
             coordinator: translationCoordinator,
             applePackStatusProvider: applePackStatusProvider
         )
+        let localUpscaleModels = LocalUpscaleModelsSettingsModel(
+            modelStore: localUpscalerModels
+        )
         return SettingsModel(
             credentials: credentials,
             servers: servers,
@@ -127,6 +131,7 @@ enum TestModelFactory {
             catalogPacks: catalogPacks,
             llm: llm,
             translation: translation,
+            localUpscaleModels: localUpscaleModels,
             userDefaults: resolvedDefaults
         )
     }
@@ -136,12 +141,14 @@ enum TestModelFactory {
         imageFiles: any GalleryImageFileStore = InMemoryImageFileStore(),
         recipeImageFiles: any GalleryImageFileStore = InMemoryImageFileStore(),
         stylePresetStore: StylePresetStore = .inMemory(),
+        parameterStore: GenerationParameterStore = .inMemory(),
         tagCatalog: any TagCatalogQuerying = InMemoryTagCatalogRepository.previewSample(),
         cooccurrencePack: any CooccurrenceDataPackManaging = InMemoryCooccurrenceDataPackManager(),
         danbooruOnline: (any DanbooruOnlineTagQuerying)? = nil,
         translationCoordinator: PromptTranslationCoordinator? = nil,
         backgroundGuard: BackgroundExecutionGuard = .noop(),
-        recoveryStore: PendingGenerationRecoveryStore? = nil
+        recoveryStore: PendingGenerationRecoveryStore? = nil,
+        parameterPersistDebounce: Duration = .zero
     ) -> GenerateModel {
         let resolvedSettings = settings ?? makeSettingsModel()
         let resolvedCoordinator = translationCoordinator ?? resolvedSettings.translation.coordinator
@@ -150,12 +157,14 @@ enum TestModelFactory {
             imageFiles: imageFiles,
             recipeImageFiles: recipeImageFiles,
             stylePresetStore: stylePresetStore,
+            parameterStore: parameterStore,
             tagCatalog: tagCatalog,
             cooccurrencePack: cooccurrencePack,
             danbooruOnline: danbooruOnline,
             translationCoordinator: resolvedCoordinator,
             backgroundGuard: backgroundGuard,
-            recoveryStore: recoveryStore ?? makePendingRecoveryStore()
+            recoveryStore: recoveryStore ?? makePendingRecoveryStore(),
+            parameterPersistDebounce: parameterPersistDebounce
         )
     }
 

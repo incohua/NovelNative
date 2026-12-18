@@ -14,13 +14,13 @@ struct PromptTagsEditorTests {
         #expect(formatted == "1girl, /*silver hair*/, /*1.2::blue eyes, long hair::*/, /*masterpiece*/")
     }
 
-    @Test("PromptTagHelper 合并配方提示词时自动剥离主提示词与配方中的禁用标签")
+    @Test("PromptTagHelper 合并配方提示词时自动剥离主提示词与配方中的禁用标签并前置画风词")
     func mergePromptsStripsDisabledTags() {
         let merged = PromptTagHelper.mergePrompts(
             "1girl, /*serafuku*/, silver hair",
             with: "/*old style*/, watercolor, silver hair"
         )
-        #expect(merged == "1girl, silver hair, watercolor")
+        #expect(merged == "watercolor, 1girl, silver hair")
     }
 
     @Test("PromptTagHelper 提取共现预测前序词条时跳过已禁用标签")
@@ -147,5 +147,140 @@ struct PromptTagsEditorTests {
         )
         let catalogLabel = PromptTagSuggestionStripView.accessibilityLabel(for: catalog)
         #expect(catalogLabel == "silver hair，银发")
+    }
+
+    @Test("GenerateModel 与 StylePresetEditorModel 支持按光标位置精准加减权重且不拆断含空格数字词条")
+    func cursorScopedWeightAdjustmentInGenerateAndRecipeModels() throws {
+        let model = TestModelFactory.makeGenerateModel()
+        model.activePromptSegment = .positive
+        model.positivePrompt = "1girl, A 3, silver hair"
+
+        // 光标停在第二段 "A 3" 中间，连续两次增强都只改 "A 3"
+        let firstSelection = try #require(model.adjustActivePromptWeight(strengthen: true, selection: 8..<8))
+        #expect(model.positivePrompt == "1girl, 1.1::A 3::, silver hair")
+
+        let secondSelection = try #require(model.adjustActivePromptWeight(strengthen: true, selection: firstSelection))
+        #expect(model.positivePrompt == "1girl, 1.2::A 3::, silver hair")
+
+        _ = model.adjustActivePromptWeight(strengthen: false, selection: secondSelection)
+        #expect(model.positivePrompt == "1girl, 1.1::A 3::, silver hair")
+
+        // 配方编辑器同样支持正负向光标定点调权
+        var draft = StylePresetDraft.newBlank()
+        draft.name = "测试"
+        draft.positivePrompt = "artist:foo 3, painterly, soft light"
+        draft.negativePrompt = "lowres, bad hands, blurry"
+        let recipeModel = StylePresetEditorModel(
+            draft: draft,
+            tagCatalog: InMemoryTagCatalogRepository(),
+            isMagicPromptConfigured: false
+        )
+        let posSel = try #require(recipeModel.adjustWeight(for: .positive, strengthen: true, selection: 3..<3))
+        #expect(recipeModel.draft.positivePrompt == "1.1::artist:foo 3::, painterly, soft light")
+        _ = recipeModel.adjustWeight(for: .positive, strengthen: true, selection: posSel)
+        #expect(recipeModel.draft.positivePrompt == "1.2::artist:foo 3::, painterly, soft light")
+
+        _ = recipeModel.adjustWeight(for: .negative, strengthen: false, selection: 10..<10)
+        #expect(recipeModel.draft.negativePrompt == "lowres, 0.9::bad hands::, blurry")
+    }
+
+    @Test("PromptTagHelper 整理提示词时保持含空格数字的数值权重块完整不被拆段")
+    func formatPromptPreservesSpaceNumberWeightBlocks() {
+        let formatted = PromptTagHelper.formatPrompt("1.2::year 2024::, 1girl, 1.5::A 3::, ::")
+        #expect(formatted.contains("1.2::year 2024::"))
+        #expect(formatted.contains("1.5::A 3::"))
+        let parsed = PromptTagParser.parse(formatted)
+        #expect(parsed.contains { $0.text == "A 3" && $0.emphasis == .numeric(Decimal(string: "1.5") ?? 0) })
+        #expect(parsed.contains { $0.text == "year 2024" && $0.emphasis == .numeric(Decimal(string: "1.2") ?? 0) })
+        #expect(!parsed.contains { $0.text == "A" })
+    }
+
+    @Test("PromptTagHelper 光标位于句中、句首与句尾时的词节提取、共现上下文提取与原地替换落点")
+    func cursorAwareFragmentContextAndInPlaceReplacement() {
+        // 1. 句中词尾：1girl, blu|, solo
+        let midPrompt = "1girl, blu, solo"
+        let midCursor = 10
+        #expect(PromptTagHelper.activeFragment(in: midPrompt, cursorOffset: midCursor) == "blu")
+        #expect(PromptTagHelper.completedContextTokens(in: midPrompt, cursorOffset: midCursor) == ["1girl", "solo"])
+
+        let midReplaced = PromptTagHelper.applySuggestion("blue eyes", to: midPrompt, cursorOffset: midCursor)
+        #expect(midReplaced.text == "1girl, blue eyes, solo")
+        #expect(midReplaced.cursorOffset == "1girl, blue eyes, ".count)
+
+        // 2. 在刚替换后的落点 `1girl, blue eyes, |solo` 继续插入共现词条，无损保留后续词条
+        #expect(PromptTagHelper.activeFragment(in: midReplaced.text, cursorOffset: midReplaced.cursorOffset) == "")
+        #expect(
+            PromptTagHelper.completedContextTokens(in: midReplaced.text, cursorOffset: midReplaced.cursorOffset) == [
+                "1girl", "blue eyes", "solo",
+            ])
+        let chained = PromptTagHelper.applySuggestion(
+            "long hair",
+            to: midReplaced.text,
+            cursorOffset: midReplaced.cursorOffset
+        )
+        #expect(chained.text == "1girl, blue eyes, long hair, solo")
+        #expect(chained.cursorOffset == "1girl, blue eyes, long hair, ".count)
+
+        // 3. 句中空词节 `1girl, |, solo`：触发前后文共现预测且替换后无双逗号
+        let emptyClausePrompt = "1girl, , solo"
+        let emptyClauseCursor = 7
+        #expect(PromptTagHelper.activeFragment(in: emptyClausePrompt, cursorOffset: emptyClauseCursor) == "")
+        #expect(
+            PromptTagHelper.completedContextTokens(in: emptyClausePrompt, cursorOffset: emptyClauseCursor) == [
+                "1girl", "solo",
+            ])
+        let filledEmpty = PromptTagHelper.applySuggestion(
+            "blue eyes",
+            to: emptyClausePrompt,
+            cursorOffset: emptyClauseCursor
+        )
+        #expect(filledEmpty.text == "1girl, blue eyes, solo")
+        #expect(filledEmpty.cursorOffset == "1girl, blue eyes, ".count)
+
+        // 4. 词中替换 `1girl, silv|er, solo`：仅以词节起点到光标做检索，替换整节不残留 `er`
+        let insideWordPrompt = "1girl, silver, solo"
+        let insideWordCursor = 11
+        #expect(PromptTagHelper.activeFragment(in: insideWordPrompt, cursorOffset: insideWordCursor) == "silv")
+        let insideReplaced = PromptTagHelper.applySuggestion(
+            "silver hair",
+            to: insideWordPrompt,
+            cursorOffset: insideWordCursor
+        )
+        #expect(insideReplaced.text == "1girl, silver hair, solo")
+        #expect(insideReplaced.cursorOffset == "1girl, silver hair, ".count)
+
+        // 5. 句首改写 `blu|, 1girl` 与句首纯插入 `|1girl, solo`
+        let leadingEdit = "blu, 1girl"
+        #expect(PromptTagHelper.activeFragment(in: leadingEdit, cursorOffset: 3) == "blu")
+        #expect(PromptTagHelper.completedContextTokens(in: leadingEdit, cursorOffset: 3) == ["1girl"])
+        let leadingReplaced = PromptTagHelper.applySuggestion("blue eyes", to: leadingEdit, cursorOffset: 3)
+        #expect(leadingReplaced.text == "blue eyes, 1girl")
+        #expect(leadingReplaced.cursorOffset == "blue eyes, ".count)
+
+        let headInsertPrompt = "1girl, solo"
+        #expect(PromptTagHelper.activeFragment(in: headInsertPrompt, cursorOffset: 0) == "")
+        #expect(PromptTagHelper.completedContextTokens(in: headInsertPrompt, cursorOffset: 0) == ["1girl", "solo"])
+        let headInserted = PromptTagHelper.applySuggestion("masterpiece", to: headInsertPrompt, cursorOffset: 0)
+        #expect(headInserted.text == "masterpiece, 1girl, solo")
+        #expect(headInserted.cursorOffset == "masterpiece, ".count)
+
+        // 6. 句尾退化行为与禁用词条跳过
+        let tailPrompt = "1girl, /*hat*/, silver ha"
+        #expect(PromptTagHelper.activeFragment(in: tailPrompt, cursorOffset: nil) == "silver ha")
+        #expect(PromptTagHelper.completedContextTokens(in: tailPrompt, cursorOffset: nil) == ["1girl"])
+        let tailReplaced = PromptTagHelper.applySuggestion("silver hair", to: tailPrompt, cursorOffset: nil)
+        #expect(tailReplaced.text == "1girl, /*hat*/, silver hair, ")
+        #expect(tailReplaced.cursorOffset == tailReplaced.text.count)
+
+        // 7. GenerateModel.applyTagSuggestion 同步写回文本、SelectionTracker 与 pendingPromptSelection
+        let model = TestModelFactory.makeGenerateModel()
+        model.promptEditorMode = .text
+        model.positivePrompt = "1girl, blu, solo"
+        model.promptSelectionTracker.setCharacterOffsets(10..<10, in: model.positivePrompt)
+        model.applyTagSuggestion(TagSuggestion(tag: "blue eyes", count: 500_000))
+        #expect(model.positivePrompt == "1girl, blue eyes, solo")
+        let expectedOffset = "1girl, blue eyes, ".count
+        #expect(model.pendingPromptSelection == expectedOffset..<expectedOffset)
+        #expect(model.promptSelectionTracker.cursorOffset(in: model.positivePrompt) == expectedOffset)
     }
 }

@@ -6,7 +6,7 @@ import Synchronization
 /// 同时兼容精简内置库（`tags.zh_cn`）与 Aaalice 同源完整库（`tag_catalog.db` + `zh_translations`）。
 public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
     /// Aaalice `tag_catalog.db` 中 `zh_translations.mode` 的优先级语义。
-    public enum BundledTranslationMode: Int, Sendable {
+    public enum BundledTranslationMode: Int, Hashable, Sendable {
         case missing = 0
         case override = 1
     }
@@ -16,16 +16,37 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
         let categoryRawValue: Int?
     }
 
+    private struct BundledTranslationCacheKey: Hashable, Sendable {
+        let mode: BundledTranslationMode
+        let tag: String
+    }
+
+    private enum CachedTranslation: Sendable {
+        case found(String)
+        case missing
+    }
+
+    private enum CachedCanonicalMatch: Sendable {
+        case found(CanonicalTagMatch)
+        case missing
+    }
+
     private let dbQueue: DatabaseQueue
     private let hasInlineZhColumn: Bool
     private let hasZhTranslationsTable: Bool
     private let hasAliasesTable: Bool
-    private let translationCache = Mutex<[String: String]>([:])
+    private let translationCache = Mutex<[String: CachedTranslation]>([:])
+    private let bundledTranslationCache = Mutex<[BundledTranslationCacheKey: CachedTranslation]>([:])
+    private let canonicalTagCache = Mutex<[String: CachedCanonicalMatch]>([:])
     private let postCountCache = Mutex<[String: Int]>([:])
     private let singleCharCache = Mutex<[SingleCharCacheKey: [TagSuggestion]]>([:])
+    internal let bundledTranslationDBReadCount = Mutex<Int>(0)
+    internal let canonicalTagDBReadCount = Mutex<Int>(0)
 
     private static let sqlBatchChunkSize = 400
     private static let singleCharCacheFetchLimit = 60
+    private static let maxTranslationCacheEntries = 8_000
+    private static let maxCanonicalCacheEntries = 8_000
 
     public init(databaseURL: URL) throws {
         var config = Configuration()
@@ -56,6 +77,12 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
         let clampedLimit = max(0, min(limit, 100))
         guard clampedLimit > 0 else { return [] }
 
+        let signpost = PerformanceSignposter.beginTagSearch(limit: clampedLimit)
+        var emittedCount = 0
+        defer {
+            PerformanceSignposter.endTagSearch(signpost, resultCount: emittedCount)
+        }
+
         let parsed = ParsedTagQuery(raw: prefix)
         let effectiveCategory = category ?? parsed.category
         let body = parsed.body
@@ -70,19 +97,28 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
             rawSuggestions = try await searchLatin(query: body, category: effectiveCategory, limit: clampedLimit)
         }
 
-        return rawSuggestions.map { parsed.applyingInsertionPrefix(to: $0) }
+        let results = rawSuggestions.map { parsed.applyingInsertionPrefix(to: $0) }
+        emittedCount = results.count
+        return results
     }
 
     public func lookupTranslations(for tags: [String]) async -> [String: String] {
         let normalizedKeys = Self.uniqueCanonicalKeys(from: tags)
         guard !normalizedKeys.isEmpty else { return [:] }
 
+        let signpost = PerformanceSignposter.beginTranslationLookup(tagCount: normalizedKeys.count)
         var result: [String: String] = [:]
+        defer {
+            PerformanceSignposter.endTranslationLookup(signpost, hitCount: result.count)
+        }
+
         var missing: [String] = []
         translationCache.withLock { cache in
             for key in normalizedKeys {
                 if let cached = cache[key] {
-                    result[key] = cached
+                    if case .found(let value) = cached {
+                        result[key] = value
+                    }
                 } else {
                     missing.append(key)
                 }
@@ -90,14 +126,26 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
         }
         guard !missing.isEmpty else { return result }
 
-        let fetched = await fetchTranslationsFromDatabase(for: missing)
+        guard let fetched = await fetchTranslationsFromDatabase(for: missing) else {
+            return result
+        }
         translationCache.withLock { cache in
-            if cache.count > 8_000 {
-                cache.removeAll(keepingCapacity: true)
+            if cache.count + missing.count > Self.maxTranslationCacheEntries {
+                // 淘汰半数旧条目而非全量清空，避免高频编辑期触发缓存惊群
+                let dropCount = cache.count / 2
+                var removed = 0
+                for key in Array(cache.keys) where removed < dropCount {
+                    cache.removeValue(forKey: key)
+                    removed += 1
+                }
             }
-            for (key, value) in fetched {
-                cache[key] = value
-                result[key] = value
+            for key in missing {
+                if let value = fetched[key] {
+                    cache[key] = .found(value)
+                    result[key] = value
+                } else {
+                    cache[key] = .missing
+                }
             }
         }
         return result
@@ -116,10 +164,29 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
         let normalizedKeys = Self.uniqueCanonicalKeys(from: tags)
         guard !normalizedKeys.isEmpty else { return [:] }
 
+        var result: [String: String] = [:]
+        var missing: [String] = []
+        bundledTranslationCache.withLock { cache in
+            for key in normalizedKeys {
+                let cacheKey = BundledTranslationCacheKey(mode: mode, tag: key)
+                if let cached = cache[cacheKey] {
+                    if case .found(let value) = cached {
+                        result[key] = value
+                    }
+                } else {
+                    missing.append(key)
+                }
+            }
+        }
+        guard !missing.isEmpty else { return result }
+        let missingKeys = missing
+
+        let fetched: [String: String]
         do {
-            return try await dbQueue.read { db in
+            bundledTranslationDBReadCount.withLock { $0 += 1 }
+            fetched = try await dbQueue.read { db in
                 var map: [String: String] = [:]
-                for chunk in Self.chunked(normalizedKeys, size: Self.sqlBatchChunkSize) {
+                for chunk in Self.chunked(missingKeys, size: Self.sqlBatchChunkSize) {
                     let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
                     let sql = """
                         SELECT tag, zh_cn
@@ -143,8 +210,29 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
             }
         } catch {
             Log.storage.error("查询内置译文表失败: \(String(describing: error))")
-            return [:]
+            return result
         }
+
+        bundledTranslationCache.withLock { cache in
+            if cache.count + missingKeys.count > Self.maxTranslationCacheEntries {
+                let dropCount = cache.count / 2
+                var removed = 0
+                for key in Array(cache.keys) where removed < dropCount {
+                    cache.removeValue(forKey: key)
+                    removed += 1
+                }
+            }
+            for key in missingKeys {
+                let cacheKey = BundledTranslationCacheKey(mode: mode, tag: key)
+                if let value = fetched[key] {
+                    cache[cacheKey] = .found(value)
+                    result[key] = value
+                } else {
+                    cache[cacheKey] = .missing
+                }
+            }
+        }
+        return result
     }
 
     public func lookupPostCounts(for tags: [String]) async -> [String: Int] {
@@ -205,14 +293,32 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
     public func resolveCanonicalTags(for tags: [String]) async -> [String: CanonicalTagMatch] {
         let normalizedKeys = Self.uniqueCanonicalKeys(from: tags)
         guard !normalizedKeys.isEmpty else { return [:] }
+
+        var result: [String: CanonicalTagMatch] = [:]
+        var missing: [String] = []
+        canonicalTagCache.withLock { cache in
+            for key in normalizedKeys {
+                if let cached = cache[key] {
+                    if case .found(let match) = cached {
+                        result[key] = match
+                    }
+                } else {
+                    missing.append(key)
+                }
+            }
+        }
+        guard !missing.isEmpty else { return result }
+        let missingKeys = missing
         let shouldQueryAliases = hasAliasesTable
 
+        let fetched: [String: CanonicalTagMatch]
         do {
-            return try await dbQueue.read { db in
+            canonicalTagDBReadCount.withLock { $0 += 1 }
+            fetched = try await dbQueue.read { db in
                 var resolved: [String: CanonicalTagMatch] = [:]
 
                 // 1. 批量精确主词查询（命中 tags.name 主键/唯一索引）
-                for chunk in Self.chunked(normalizedKeys, size: Self.sqlBatchChunkSize) {
+                for chunk in Self.chunked(missingKeys, size: Self.sqlBatchChunkSize) {
                     let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
                     let sql = """
                         SELECT name, category, post_count
@@ -237,7 +343,7 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
 
                 // 2. 对未命中的键批量查社区别名表（如 smiling -> smile、sailor_uniform -> serafuku）
                 if shouldQueryAliases {
-                    let unresolved = normalizedKeys.filter { resolved[$0] == nil }
+                    let unresolved = missingKeys.filter { resolved[$0] == nil }
                     for chunk in Self.chunked(unresolved, size: Self.sqlBatchChunkSize) {
                         let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
                         let sql = """
@@ -271,11 +377,31 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
             }
         } catch {
             Log.storage.error("批量规范化查询 Danbooru 标签失败: \(String(describing: error))")
-            return [:]
+            return result
         }
+
+        canonicalTagCache.withLock { cache in
+            if cache.count + missingKeys.count > Self.maxCanonicalCacheEntries {
+                let dropCount = cache.count / 2
+                var removed = 0
+                for key in Array(cache.keys) where removed < dropCount {
+                    cache.removeValue(forKey: key)
+                    removed += 1
+                }
+            }
+            for key in missingKeys {
+                if let match = fetched[key] {
+                    cache[key] = .found(match)
+                    result[key] = match
+                } else {
+                    cache[key] = .missing
+                }
+            }
+        }
+        return result
     }
 
-    private func fetchTranslationsFromDatabase(for keys: [String]) async -> [String: String] {
+    private func fetchTranslationsFromDatabase(for keys: [String]) async -> [String: String]? {
         if hasInlineZhColumn {
             do {
                 return try await dbQueue.read { db in
@@ -300,7 +426,7 @@ public final class GRDBTagCatalogRepository: TagCatalogQuerying, Sendable {
                 }
             } catch {
                 Log.storage.error("批量查询标签译文失败: \(String(describing: error))")
-                return [:]
+                return nil
             }
         }
 

@@ -58,6 +58,47 @@ struct PromptTagParserTests {
         #expect(adjacent.map(\.text) == ["rain", "coat"])
     }
 
+    @Test("以逗号为主边界：词内空格加数字（如 A 3、year 2024）在普通与数值权重块内都不被空格误拆")
+    func spaceBeforeNumberDoesNotSplitToken() {
+        let plain = PromptTagParser.parse("A 3, year 2024, artist foo 2")
+        #expect(plain.map(\.text) == ["A 3", "year 2024", "artist foo 2"])
+
+        let weighted = PromptTagParser.parse("1.5::A 3::, 0.8::year 2024::, 1.2::artist:foo 3::")
+        #expect(weighted.count == 3)
+        #expect(weighted.map(\.text) == ["A 3", "year 2024", "artist:foo 3"])
+        #expect(weighted[0].emphasis == .numeric(Decimal(string: "1.5") ?? 0))
+        #expect(weighted[1].emphasis == .numeric(Decimal(string: "0.8") ?? 0))
+        #expect(weighted[2].emphasis == .numeric(Decimal(string: "1.2") ?? 0))
+
+        // 单个数字或逗号后紧贴闭合 :: 的收尾数字不误判为新权重块开头
+        let numberOnly = PromptTagParser.parse("1.5::3::, 1.2::a, 3::, b")
+        #expect(numberOnly.map(\.text) == ["3", "a, 3", "b"])
+        #expect(numberOnly[0].emphasis == .numeric(Decimal(string: "1.5") ?? 0))
+        #expect(numberOnly[1].emphasis == .numeric(Decimal(string: "1.2") ?? 0))
+        #expect(numberOnly[2].emphasis == .none)
+
+        // 逗号/换行后真正紧跟新权重块与正文时，仍正确拆分为两段
+        let commaAdjacent = PromptTagParser.parse("1.5::A 3, 0.5::B 4::")
+        #expect(commaAdjacent.map(\.text) == ["A 3", "B 4"])
+        #expect(commaAdjacent[0].emphasis == .numeric(Decimal(string: "1.5") ?? 0))
+        #expect(commaAdjacent[1].emphasis == .numeric(Decimal(string: "0.5") ?? 0))
+
+        let newlineAdjacent = PromptTagParser.parse("1.5::A 3\n-0.5::B 4::")
+        #expect(newlineAdjacent.map(\.text) == ["A 3", "B 4"])
+        #expect(newlineAdjacent[1].emphasis == .numeric(Decimal(string: "-0.5") ?? 0))
+
+        // 临时禁用注释包裹含空格数字的数值权重块同样保持完整
+        let disabledWeighted = PromptTagParser.parse("/*1.5::A 3::*/, B 2")
+        #expect(disabledWeighted.count == 2)
+        #expect(disabledWeighted[0].text == "A 3")
+        #expect(disabledWeighted[0].emphasis == .numeric(Decimal(string: "1.5") ?? 0))
+        #expect(disabledWeighted[0].isDisabled)
+        #expect(disabledWeighted[1].text == "B 2")
+
+        // 顿号同样作为主边界切分
+        #expect(texts("A 3、B 4、C 5") == ["A 3", "B 4", "C 5"])
+    }
+
     @Test("负权重与未闭合的数值块")
     func negativeAndUnclosed() {
         let negative = PromptTagParser.parse("-1::hat::")
@@ -170,5 +211,41 @@ struct PromptTagParserTests {
             PromptTagParser.strippingDisabledTags(from: "1girl, /*a*/, /*1.5::b, c::*/, blue eyes")
                 == "1girl, blue eyes"
         )
+    }
+
+    @Test("PromptTagParser.parse 记忆化缓存对相同、不同与并发输入结果与未缓存解析完全等价")
+    func parseMemoizationMatchesUncachedAcrossRepeatedDistinctAndConcurrentInputs() async {
+        let samples = [
+            "1girl, silver hair, 1.2::blue eyes::, /*hat*/, {masterpiece}",
+            "artist:wlop, 1.5::A 3::, -0.5::blurry::, ||day|night||",
+            "solo, rain-soaked street, neon signs, cinematic lighting",
+            "/*1girl*/, 2girls, [sketch], :3, ^_^",
+            "masterpiece, best quality, year 2024, 0.8::monochrome::",
+            "  ,  1boy, /*disabled block*/,  ",
+        ]
+
+        // 1. 重复命中 + 超过 4 槽容量淘汰轮换
+        for prompt in samples {
+            let expected = PromptTagParser.parseUncached(prompt)
+            #expect(PromptTagParser.parse(prompt) == expected)
+            #expect(PromptTagParser.parse(prompt) == expected)
+        }
+        // 再次回查最早已被淘汰的槽位，依然严格等价
+        for prompt in samples.reversed() {
+            #expect(PromptTagParser.parse(prompt) == PromptTagParser.parseUncached(prompt))
+        }
+
+        // 2. 并发高压力读取写入安全且结果无错乱
+        await withTaskGroup(of: Bool.self) { group in
+            for iteration in 0..<48 {
+                let prompt = samples[iteration % samples.count]
+                group.addTask {
+                    PromptTagParser.parse(prompt) == PromptTagParser.parseUncached(prompt)
+                }
+            }
+            for await matched in group {
+                #expect(matched)
+            }
+        }
     }
 }

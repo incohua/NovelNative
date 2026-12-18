@@ -6,6 +6,7 @@ enum GenerationPhase: Equatable {
     case idle
     case generating(BatchGenerationState)
     case completed(images: [GeneratedImage], selectedIndex: Int)
+    case completedComparison(result: RecipeComparisonResult, selectedIndex: Int)
 
     var isGenerating: Bool {
         if case .generating = self {
@@ -14,7 +15,25 @@ enum GenerationPhase: Equatable {
         return false
     }
 
-    /// 当前选中槽位若已有成图则返回（支持多图生成途中对已完成的槽位放大查看、保存与分享）。
+    var comparisonResult: RecipeComparisonResult? {
+        if case .completedComparison(let result, _) = self {
+            return result
+        }
+        return nil
+    }
+
+    var isComparison: Bool {
+        switch self {
+        case .completedComparison:
+            return true
+        case .generating(let batch):
+            return batch.comparison != nil
+        case .idle, .completed:
+            return false
+        }
+    }
+
+    /// 当前选中槽位若已有成图则返回（支持多图生成途中与双配方对比对已完成的槽位放大查看、保存与分享）。
     var selectedImage: GeneratedImage? {
         switch self {
         case .idle:
@@ -29,6 +48,12 @@ enum GenerationPhase: Equatable {
                 return nil
             }
             return images[selectedIndex]
+        case .completedComparison(let result, let selectedIndex):
+            let images = result.images
+            guard images.indices.contains(selectedIndex) else {
+                return images.first
+            }
+            return images[selectedIndex]
         }
     }
 
@@ -41,6 +66,8 @@ enum GenerationPhase: Equatable {
             return batch.completedImages
         case .completed(let images, _):
             return images
+        case .completedComparison(let result, _):
+            return result.images
         }
     }
 
@@ -53,10 +80,12 @@ enum GenerationPhase: Equatable {
             return batch.selectedIndex
         case .completed(_, let selectedIndex):
             return selectedIndex
+        case .completedComparison(_, let selectedIndex):
+            return selectedIndex
         }
     }
 
-    /// 当前画布总槽位数（空闲态为 0，生成中为本轮总张数，完成后为成图张数）。
+    /// 当前画布总槽位数（空闲态为 0，生成中为本轮总张数，完成后为成图张数，对比态固定为 2）。
     var totalSlotCount: Int {
         switch self {
         case .idle:
@@ -65,6 +94,8 @@ enum GenerationPhase: Equatable {
             return batch.totalCount
         case .completed(let images, _):
             return images.count
+        case .completedComparison:
+            return 2
         }
     }
 }

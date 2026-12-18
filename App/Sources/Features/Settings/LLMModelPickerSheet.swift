@@ -16,55 +16,47 @@ struct LLMModelPickerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if filteredModels.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                } else {
-                    ForEach(filteredModels, id: \.self) { modelID in
-                        Button {
-                            onSelect(modelID)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(modelID)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if modelID == selectedModelID {
-                                    Image(systemName: AppSymbols.copied)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.tint)
-                                }
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .navigationTitle("选择模型")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $searchText,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "筛选模型 ID"
-            )
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
+        List {
+            if filteredModels.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else {
+                ForEach(filteredModels, id: \.self) { modelID in
+                    Button {
+                        onSelect(modelID)
                         dismiss()
+                    } label: {
+                        HStack {
+                            Text(modelID)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if modelID == selectedModelID {
+                                Image(systemName: AppSymbols.copied)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .presentationSizing(.form)
+        .navigationTitle("选择模型")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "筛选模型 ID"
+        )
     }
 }
 
 #Preview {
-    LLMModelPickerSheet(
-        models: ["deepseek-chat", "deepseek-reasoner", "gpt-4o-mini", "gemini-2.5-flash"],
-        selectedModelID: "deepseek-chat",
-        onSelect: { _ in }
-    )
+    NavigationStack {
+        LLMModelPickerSheet(
+            models: ["deepseek-chat", "deepseek-reasoner", "gpt-4o-mini", "gemini-2.5-flash"],
+            selectedModelID: "deepseek-chat",
+            onSelect: { _ in }
+        )
+    }
 }

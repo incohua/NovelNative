@@ -6,6 +6,7 @@ enum SettingsDestination: Hashable, Identifiable {
     case aiPromptSettings
     case translationSettings
     case catalogSettings
+    case localUpscaleModels
     case about
 
     var id: Self { self }

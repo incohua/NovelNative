@@ -5,8 +5,10 @@ import SwiftUI
 struct StylePresetPickerSheet: View {
     @Bindable var model: GenerateModel
     var presentationMode: PanelPresentationMode = .sheet
+    var initialComparisonMode = false
     @Binding var createPresetTrigger: UUID?
     var onSchedulePostSheetAction: ((@escaping () -> Void) -> Void)?
+    @State private var isComparisonMode = false
     @State private var editorDraft: StylePresetDraft?
     @State private var pendingAfterEditorDismiss: (() -> Void)?
     @State private var searchText = ""
@@ -18,13 +20,16 @@ struct StylePresetPickerSheet: View {
     init(
         model: GenerateModel,
         presentationMode: PanelPresentationMode = .sheet,
+        initialComparisonMode: Bool = false,
         createPresetTrigger: Binding<UUID?> = .constant(nil),
         onSchedulePostSheetAction: ((@escaping () -> Void) -> Void)? = nil
     ) {
         self.model = model
         self.presentationMode = presentationMode
+        self.initialComparisonMode = initialComparisonMode
         _createPresetTrigger = createPresetTrigger
         self.onSchedulePostSheetAction = onSchedulePostSheetAction
+        _isComparisonMode = State(initialValue: initialComparisonMode || model.isStyleComparisonActive)
     }
 
     private var transitionAnimation: Animation {
@@ -68,6 +73,7 @@ struct StylePresetPickerSheet: View {
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成", action: closeSheet)
+                                .buttonStyle(.borderedProminent)
                         }
                     }
             }
@@ -102,9 +108,33 @@ struct StylePresetPickerSheet: View {
                 }
             } else {
                 List {
-                    if model.activeStylePresetID != nil {
+                    if model.canUseStyleComparison {
+                        Section {
+                            Picker("配方模式", selection: comparisonModeBinding) {
+                                Text("单配方").tag(false)
+                                Text("双配方对比").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .accessibilityIdentifier(AccessibilityID.Generate.styleComparisonModePicker)
+                        }
+
+                        if isComparisonMode {
+                            Section {
+                                comparisonSlotsRow
+                            }
+                        }
+                    }
+
+                    if !isComparisonMode, model.activeStylePresetID != nil {
                         Section {
                             Button("取消套用配方", role: .destructive, action: clearActivePreset)
+                        }
+                    } else if isComparisonMode, model.activeStylePresetID != nil || model.comparisonStylePresetID != nil
+                    {
+                        Section {
+                            Button("清空对比选择", role: .destructive, action: clearActivePreset)
                         }
                     }
 
@@ -112,18 +142,94 @@ struct StylePresetPickerSheet: View {
                         Section {
                             ForEach(displayedPresets) { preset in
                                 presetRow(preset)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button("删除", systemImage: AppSymbols.delete, role: .destructive) {
+                                            withAnimation(transitionAnimation) {
+                                                model.deleteStylePresetsWithUndo(ids: [preset.id])
+                                            }
+                                        }
+                                        Button("归档", systemImage: AppSymbols.archive) {
+                                            withAnimation(transitionAnimation) {
+                                                model.setArchiveStylePreset(id: preset.id, isArchived: true)
+                                            }
+                                        }
+                                        .tint(.orange)
+                                        Button("创建副本", systemImage: AppSymbols.duplicate) {
+                                            withAnimation(transitionAnimation) {
+                                                _ = model.duplicateStylePreset(id: preset.id)
+                                            }
+                                        }
+                                        .tint(.indigo)
+                                    }
+                                    .contextMenu {
+                                        Button(
+                                            preset.isFavorite ? "取消收藏" : "收藏",
+                                            systemImage: preset.isFavorite ? AppSymbols.unfavorite : AppSymbols.favorite
+                                        ) {
+                                            withAnimation(transitionAnimation) {
+                                                model.toggleFavoriteStylePreset(id: preset.id)
+                                            }
+                                        }
+                                        Button("编辑", systemImage: AppSymbols.edit) {
+                                            editorDraft = .fromExisting(preset)
+                                        }
+                                        Button("创建副本", systemImage: AppSymbols.duplicate) {
+                                            withAnimation(transitionAnimation) {
+                                                _ = model.duplicateStylePreset(id: preset.id)
+                                            }
+                                        }
+                                        Divider()
+                                        Button("归档", systemImage: AppSymbols.archive) {
+                                            withAnimation(transitionAnimation) {
+                                                model.setArchiveStylePreset(id: preset.id, isArchived: true)
+                                            }
+                                        }
+                                        Button("删除", systemImage: AppSymbols.delete, role: .destructive) {
+                                            withAnimation(transitionAnimation) {
+                                                model.deleteStylePresetsWithUndo(ids: [preset.id])
+                                            }
+                                        }
+                                    }
                             }
-                            .onDelete(perform: deletePresets)
                         }
                     }
                 }
                 .overlay {
-                    if displayedPresets.isEmpty && hasSearchQuery {
-                        ContentUnavailableView.search(text: searchText)
+                    if displayedPresets.isEmpty {
+                        if hasSearchQuery {
+                            ContentUnavailableView.search(text: searchText)
+                        } else {
+                            ContentUnavailableView {
+                                Label("暂无可用配方", systemImage: AppSymbols.stylePreset)
+                            } actions: {
+                                Button("新建配方", action: presentNewPreset)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
                     }
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let pendingDeletion = model.pendingRecipeDeletion {
+                UndoToastBanner(
+                    message: pendingDeletion.bannerMessage,
+                    undoAccessibilityIdentifier: AccessibilityID.Recipe.undoDeleteButton,
+                    onUndo: {
+                        withAnimation(transitionAnimation) {
+                            _ = model.undoPendingRecipeDeletion()
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(transitionAnimation) {
+                            model.commitPendingRecipeDeletion()
+                        }
+                    }
+                )
+                .padding(.bottom, 10)
+            }
+        }
+        .animation(transitionAnimation, value: model.pendingRecipeDeletion?.id)
         .sensoryFeedback(.selection, trigger: presetSelectionFeedbackCount)
         .task(id: searchText) {
             guard showsSearchBar else {
@@ -184,11 +290,68 @@ struct StylePresetPickerSheet: View {
         }
     }
 
+    private var comparisonModeBinding: Binding<Bool> {
+        Binding(
+            get: { isComparisonMode },
+            set: { enabled in
+                withAnimation(transitionAnimation) {
+                    isComparisonMode = enabled
+                    if !enabled {
+                        model.clearStyleComparison(clearAll: false)
+                    }
+                }
+            }
+        )
+    }
+
+    private var comparisonSlotsRow: some View {
+        HStack(spacing: 8) {
+            comparisonSlotPill(label: "A", preset: model.activeStylePreset, tint: .accentColor)
+
+            Button("互换 A / B", systemImage: AppSymbols.swapDimensions) {
+                presetSelectionFeedbackCount += 1
+                withAnimation(transitionAnimation) {
+                    model.swapStyleComparisonRecipes()
+                }
+            }
+            .labelStyle(.iconOnly)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(model.isStyleComparisonActive ? Color.accentColor : Color(.tertiaryLabel))
+            .frame(width: 36, height: 36)
+            .background(Color(.tertiarySystemFill), in: .circle)
+            .buttonStyle(.borderless)
+            .disabled(!model.isStyleComparisonActive)
+
+            comparisonSlotPill(label: "B", preset: model.comparisonStylePreset, tint: .indigo)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func comparisonSlotPill(label: String, preset: StylePreset?, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(preset == nil ? Color(.tertiaryLabel) : tint, in: .circle)
+
+            Text(preset?.name ?? String(localized: "未选择"))
+                .font(.subheadline.weight(preset == nil ? .regular : .medium))
+                .foregroundStyle(preset == nil ? Color(.tertiaryLabel) : .primary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        .background(Color(.tertiarySystemFill), in: .capsule)
+    }
+
     private func presetRow(_ preset: StylePreset) -> some View {
-        let isSelected = model.activeStylePresetID == preset.id
+        let isSelectedA = model.activeStylePresetID == preset.id
+        let isSelectedB = isComparisonMode && model.comparisonStylePresetID == preset.id
+        let isSelected = isSelectedA || isSelectedB
         return HStack(spacing: 12) {
             Button {
-                togglePresetSelection(preset.id, isSelected: isSelected)
+                handlePresetTap(preset.id, isSelected: isSelected)
             } label: {
                 HStack(spacing: 12) {
                     RecipeCoverThumbnailView(
@@ -204,7 +367,7 @@ struct StylePresetPickerSheet: View {
                         HStack(spacing: 5) {
                             Text(preset.name)
                                 .font(.headline)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color.primary)
                                 .lineLimit(1)
 
                             if preset.isFavorite {
@@ -218,7 +381,7 @@ struct StylePresetPickerSheet: View {
                         if preset.hasPositivePrompt {
                             Text(preset.positivePrompt)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(.secondaryLabel))
                                 .lineLimit(2)
                         }
                         if preset.hasVibeAttachments {
@@ -226,13 +389,23 @@ struct StylePresetPickerSheet: View {
                                 .font(.caption2.weight(.medium))
                                 .monospacedDigit()
                                 .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(.secondaryLabel))
                         }
                     }
 
                     Spacer()
 
-                    if isSelected {
+                    if isComparisonMode {
+                        if isSelectedA || isSelectedB {
+                            Text(isSelectedA ? "A" : "B")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(isSelectedA ? Color.accentColor : Color.indigo, in: .circle)
+                                .geometryGroup()
+                                .transition(activeIndicatorTransition)
+                        }
+                    } else if isSelectedA {
                         Image(systemName: AppSymbols.copied)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.tint)
@@ -248,15 +421,24 @@ struct StylePresetPickerSheet: View {
                 editorDraft = .fromExisting(preset)
             }
             .labelStyle(.iconOnly)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(.secondaryLabel))
+            .frame(width: 34, height: 34)
+            .background(Color(.tertiarySystemFill), in: .circle)
+            .contentShape(Circle().inset(by: -6))
+            .buttonStyle(.borderless)
         }
         .padding(.vertical, 2)
     }
 
-    private func togglePresetSelection(_ id: UUID, isSelected: Bool) {
+    private func handlePresetTap(_ id: UUID, isSelected: Bool) {
         presetSelectionFeedbackCount += 1
+        if isComparisonMode {
+            withAnimation(transitionAnimation) {
+                model.toggleStyleComparisonSelection(id)
+            }
+            return
+        }
         withAnimation(transitionAnimation) {
             model.selectStylePreset(isSelected ? nil : id)
         }
@@ -272,18 +454,6 @@ struct StylePresetPickerSheet: View {
         }
         if presentationMode == .sheet {
             dismiss()
-        }
-    }
-
-    private func deletePresets(at offsets: IndexSet) {
-        let current = displayedPresets
-        let ids = offsets.compactMap { index in
-            current.indices.contains(index) ? current[index].id : nil
-        }
-        withAnimation(transitionAnimation) {
-            for id in ids {
-                model.deleteStylePreset(id: id)
-            }
         }
     }
 

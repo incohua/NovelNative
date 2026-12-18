@@ -12,6 +12,7 @@ struct GenerateArtworkMenuContent: View {
     let onOpenSketchCanvas: () -> Void
     let onGenerateVariations: () -> Void
     let onOpenRefine: () -> Void
+    var onLocalUpscale: (() -> Void)? = nil
     var onSaveStylePreset: (() -> Void)? = nil
     var onImg2Prompt: (() -> Void)? = nil
     var onSaveToPhotos: (() -> Void)? = nil
@@ -19,7 +20,7 @@ struct GenerateArtworkMenuContent: View {
     var onShowMetadata: (() -> Void)? = nil
 
     private var hasCreationActions: Bool {
-        model.supportsImg2ImgForActiveServer || model.supportsImageToolsForActiveServer
+        model.supportsImg2ImgForActiveServer || model.supportsImageToolsForActiveServer || onLocalUpscale != nil
     }
 
     private var hasExtractionActions: Bool {
@@ -51,6 +52,12 @@ struct GenerateArtworkMenuContent: View {
                     Button("精修工具…", systemImage: AppSymbols.refine, action: onOpenRefine)
                         .disabled(model.isGenerating)
                         .accessibilityIdentifier(AccessibilityID.Generate.openRefineMenuItem)
+                }
+
+                if let onLocalUpscale {
+                    Button("本地放大…", systemImage: AppSymbols.upscale, action: onLocalUpscale)
+                        .disabled(model.isGenerating)
+                        .accessibilityIdentifier(AccessibilityID.Generate.openLocalUpscaleMenuItem)
                 }
             }
         }

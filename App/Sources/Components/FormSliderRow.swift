@@ -34,6 +34,7 @@ struct FormSliderRow: View {
                     .animation(valueAnimation, value: formattedValue)
             }
             Slider(value: $value, in: range, step: step)
+                .accessibilityLabel(title)
                 .disabled(isDisabled)
         }
         .opacity(isDisabled ? 0.6 : 1.0)

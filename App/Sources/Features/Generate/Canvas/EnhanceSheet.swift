@@ -124,16 +124,19 @@ struct EnhanceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("放大倍率") {
+                Section {
                     Picker("倍率", selection: $scaleOption) {
                         ForEach(availableScaleOptions, id: \.self) { option in
                             Text(scaleTitle(option)).tag(option)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier(AccessibilityID.Enhance.scalePicker)
+                }
 
+                Section {
                     LabeledContent("输出尺寸") {
                         Text("\(previewOutputDimensions.width) × \(previewOutputDimensions.height)")
                             .foregroundStyle(.secondary)
@@ -184,7 +187,7 @@ struct EnhanceSheet: View {
                 }
 
                 Section("提示词") {
-                    TextField("微调提示词（可选）", text: $promptDraft, axis: .vertical)
+                    TextField("微调提示词", text: $promptDraft, axis: .vertical)
                         .lineLimit(2...5)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

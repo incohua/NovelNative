@@ -16,6 +16,7 @@ struct GalleryCollectionGridView: UIViewControllerRepresentable {
     var lastMutatedItemIDs: Set<UUID> = []
     let selectedFilter: GalleryFilter
     let selectedCustomTags: Set<String>
+    var selectedRecipeFilter: GalleryRecipeFilter? = nil
     let sortOrder: GallerySortOrder
     let gridStyle: GalleryGridStyle
     let gridZoomLevel: GalleryGridZoomLevel
@@ -40,6 +41,7 @@ struct GalleryCollectionGridView: UIViewControllerRepresentable {
     var supportsImageTools = true
     var onOpenArtworkAction: ((GalleryRecord, GalleryArtworkCreationAction) -> Void)? = nil
     let onImg2Prompt: (GalleryRecord) -> Void
+    var onLocalUpscale: (GalleryRecord) -> Void = { _ in }
     let onDeleteRecord: (UUID) -> Void
     let onViewerPresentationChanged: (Bool) -> Void
 
@@ -62,6 +64,7 @@ struct GalleryCollectionGridView: UIViewControllerRepresentable {
             lastMutatedItemIDs: lastMutatedItemIDs,
             selectedFilter: selectedFilter,
             selectedCustomTags: selectedCustomTags,
+            selectedRecipeFilter: selectedRecipeFilter,
             sortOrder: sortOrder,
             gridStyle: gridStyle,
             gridZoomLevel: gridZoomLevel,
@@ -86,6 +89,7 @@ struct GalleryCollectionGridView: UIViewControllerRepresentable {
             supportsImageTools: supportsImageTools,
             onOpenArtworkAction: onOpenArtworkAction,
             onImg2Prompt: onImg2Prompt,
+            onLocalUpscale: onLocalUpscale,
             onDeleteRecord: onDeleteRecord,
             onViewerPresentationChanged: onViewerPresentationChanged
         )
@@ -99,6 +103,7 @@ struct GalleryGridState {
     let lastMutatedItemIDs: Set<UUID>
     let selectedFilter: GalleryFilter
     let selectedCustomTags: Set<String>
+    let selectedRecipeFilter: GalleryRecipeFilter?
     let sortOrder: GallerySortOrder
     let gridStyle: GalleryGridStyle
     let gridZoomLevel: GalleryGridZoomLevel
@@ -123,6 +128,7 @@ struct GalleryGridState {
     let supportsImageTools: Bool
     let onOpenArtworkAction: ((GalleryRecord, GalleryArtworkCreationAction) -> Void)?
     let onImg2Prompt: (GalleryRecord) -> Void
+    var onLocalUpscale: (GalleryRecord) -> Void = { _ in }
     let onDeleteRecord: (UUID) -> Void
     let onViewerPresentationChanged: (Bool) -> Void
 }

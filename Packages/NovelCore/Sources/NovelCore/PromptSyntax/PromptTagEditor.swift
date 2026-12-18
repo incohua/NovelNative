@@ -8,6 +8,17 @@ public enum PromptTagEditor {
 
     private static let bracketBase = 1.05
 
+    /// 基于光标/选区调整权重后的结果：返回改写后的原文与跟随定位的新字符选区。
+    public struct SelectionAdjustment: Equatable, Sendable {
+        public let text: String
+        public let selection: Range<Int>
+
+        public init(text: String, selection: Range<Int>) {
+            self.text = text
+            self.selection = selection
+        }
+    }
+
     /// 增强（`step > 0`）或减弱（`step < 0`）第 `index` 个词条；保留临时禁用包裹，索引越界返回 nil。
     public static func adjusting(
         _ prompt: String,
@@ -16,15 +27,91 @@ public enum PromptTagEditor {
         style: PromptWeightStyle
     ) -> String? {
         guard let token = token(in: prompt, at: index), step != 0 else { return nil }
-        let inner: String
-        switch style {
-        case .numeric(let allowsNegative):
-            inner = numericReplacement(for: token, step: step, allowsNegative: allowsNegative)
-        case .brackets:
-            inner = bracketReplacement(for: token, step: step)
-        }
-        let replacement = wrapDisabledIfNeeded(inner, isDisabled: token.isDisabled)
+        let replacement = replacementText(for: token, step: step, style: style)
         return replacing(prompt, range: token.range, with: replacement)
+    }
+
+    /// 根据当前字符选区（或折叠光标偏移）定位命中的词条索引列表：
+    /// - 拖蓝选区覆盖多个词条时返回全部相交词条索引（升序）；
+    /// - 折叠光标按逗号/换行/顶层竖线分段定位所在词条，空段时回退至光标前最近词条（前无则取后首词条）。
+    public static func tokenIndices(in prompt: String, matching selection: Range<Int>) -> [Int] {
+        let tokens = PromptTagParser.parse(prompt)
+        guard !tokens.isEmpty else { return [] }
+
+        let chars = Array(prompt)
+        let clampedLower = min(max(0, selection.lowerBound), chars.count)
+        let clampedUpper = min(max(clampedLower, selection.upperBound), chars.count)
+
+        if clampedLower < clampedUpper {
+            let overlapping = tokens.indices.filter {
+                tokens[$0].range.lowerBound < clampedUpper && tokens[$0].range.upperBound > clampedLower
+            }
+            if !overlapping.isEmpty {
+                return overlapping
+            }
+        }
+
+        let cursor = clampedLower
+        if let containing = tokens.firstIndex(where: { $0.range.lowerBound <= cursor && cursor <= $0.range.upperBound })
+        {
+            return [containing]
+        }
+
+        if let nextIndex = tokens.firstIndex(where: { $0.range.lowerBound > cursor }),
+            !containsMajorBoundary(in: chars, range: cursor..<tokens[nextIndex].range.lowerBound)
+        {
+            return [nextIndex]
+        }
+
+        if let prevIndex = tokens.lastIndex(where: { $0.range.upperBound < cursor }),
+            !containsMajorBoundary(in: chars, range: tokens[prevIndex].range.upperBound..<cursor)
+        {
+            return [prevIndex]
+        }
+
+        if let prevIndex = tokens.lastIndex(where: { $0.range.upperBound <= cursor }) {
+            return [prevIndex]
+        }
+
+        return [0]
+    }
+
+    /// 按当前光标或选区调整对应词条的权重（`selection == nil` 时回退末尾词条），并返回更新后的文本与跟随选区。
+    public static func adjusting(
+        _ prompt: String,
+        selection: Range<Int>?,
+        step: Int,
+        style: PromptWeightStyle
+    ) -> SelectionAdjustment? {
+        guard step != 0 else { return nil }
+        let tokens = PromptTagParser.parse(prompt)
+        guard !tokens.isEmpty else { return nil }
+
+        let targetIndices: [Int]
+        if let selection {
+            targetIndices = tokenIndices(in: prompt, matching: selection)
+        } else {
+            targetIndices = [tokens.count - 1]
+        }
+        guard let firstIndex = targetIndices.first, let lastIndex = targetIndices.last else {
+            return nil
+        }
+
+        var chars = Array(prompt)
+        var totalDelta = 0
+        for index in targetIndices.reversed() {
+            let token = tokens[index]
+            let replacement = replacementText(for: token, step: step, style: style)
+            let replacementChars = Array(replacement)
+            chars.replaceSubrange(token.range, with: replacementChars)
+            totalDelta += replacementChars.count - token.range.count
+        }
+
+        let updatedLower = tokens[firstIndex].range.lowerBound
+        let updatedUpper = tokens[lastIndex].range.upperBound + totalDelta
+        let isRangeSelection = selection.map { !$0.isEmpty } ?? false
+        let updatedSelection = isRangeSelection ? (updatedLower..<updatedUpper) : (updatedUpper..<updatedUpper)
+        return SelectionAdjustment(text: String(chars), selection: updatedSelection)
     }
 
     /// 替换第 `index` 个词条的文本并保留原有权重与临时禁用包装；新文本去空白后为空时等同于删除该词条。索引越界返回 nil。
@@ -144,6 +231,29 @@ public enum PromptTagEditor {
 
     // MARK: - 权重计算
 
+    private static func replacementText(
+        for token: PromptTagToken,
+        step: Int,
+        style: PromptWeightStyle
+    ) -> String {
+        let inner: String
+        switch style {
+        case .numeric(let allowsNegative):
+            inner = numericReplacement(for: token, step: step, allowsNegative: allowsNegative)
+        case .brackets:
+            inner = bracketReplacement(for: token, step: step)
+        }
+        return wrapDisabledIfNeeded(inner, isDisabled: token.isDisabled)
+    }
+
+    private static func containsMajorBoundary(in chars: [Character], range: Range<Int>) -> Bool {
+        guard range.lowerBound < range.upperBound else { return false }
+        for index in range where PromptTagParser.isMajorBoundary(chars, at: index) {
+            return true
+        }
+        return false
+    }
+
     private static func numericReplacement(for token: PromptTagToken, step: Int, allowsNegative: Bool) -> String {
         let proposed: Decimal
         switch token.emphasis {
@@ -218,7 +328,7 @@ public enum PromptTagEditor {
     }
 
     private static func isComma(_ character: Character) -> Bool {
-        character == "," || character == "，"
+        character == "," || character == "，" || character == "、"
     }
 
     private static func isInlineSpace(_ character: Character) -> Bool {

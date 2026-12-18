@@ -14,17 +14,32 @@ struct ImportedMetadataSheet: View {
     var supportsReferences = true
     var supportsVibe = true
     var supportsPreciseReference = true
-    let onApply: (NovelImageMetadata) -> Void
-    let onSaveAsRecipe: (ImportedImageMetadataPayload) -> Void
-    var onUseAsReference: ((Data, ReferenceMode) -> Void)? = nil
+    let onApply: (NovelImageMetadata, Bool) -> Void
+    let onSaveAsRecipe: (ImportedImageMetadataPayload, Bool) -> Void
+    var onUseAsReference: ((Data, ReferenceMode, Bool) -> Void)? = nil
 
     @State private var copiedTarget: CopyTarget?
     @State private var copyFeedbackCount = 0
+    @State private var includeArtistTagsWhenReplicatingStyle = false
     @State private var selectedDetent: PresentationDetent = .medium
     @Environment(\.dismiss) private var dismiss
 
     private var metadata: NovelImageMetadata {
         payload.metadata
+    }
+
+    private var hasArtistTags: Bool {
+        !PromptTagHelper.extractArtistTags(from: metadata.prompt).isEmpty
+    }
+
+    private var hasEmbeddedStyleReference: Bool {
+        !metadata.vibeReferences.isEmpty
+    }
+
+    private var showsArtistTagOptInToggle: Bool {
+        hasArtistTags
+            && (hasEmbeddedStyleReference
+                || (supportsReferences && payload.previewData != nil && onUseAsReference != nil))
     }
 
     private var sourceTitle: String {
@@ -55,13 +70,13 @@ struct ImportedMetadataSheet: View {
         NavigationStack {
             List {
                 headerSection
-                routingActionsSection
                 positivePromptSection
                 negativePromptSection
                 if !metadata.characterPrompts.isEmpty {
                     characterPromptsSection
                 }
                 parametersSection
+                routingActionsSection
             }
             .navigationTitle("原图参数")
             .navigationBarTitleDisplayMode(.inline)
@@ -72,13 +87,22 @@ struct ImportedMetadataSheet: View {
                         dismiss()
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("一键套用") {
-                        dismiss()
-                        onApply(metadata)
-                    }
-                    .buttonStyle(.borderedProminent)
+            }
+            .safeAreaBar(edge: .bottom) {
+                Button {
+                    let keepArtistTags = hasEmbeddedStyleReference ? includeArtistTagsWhenReplicatingStyle : true
+                    dismiss()
+                    onApply(metadata, keepArtistTags)
+                } label: {
+                    Label("一键套用", systemImage: AppSymbols.sparkles)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
         }
         .presentationSizing(.form)
@@ -240,6 +264,8 @@ struct ImportedMetadataSheet: View {
                         } label: {
                             Image(systemName: copiedTarget == .seed ? AppSymbols.copied : AppSymbols.copy)
                                 .font(.caption)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle().inset(by: -8))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("复制种子")
@@ -254,9 +280,14 @@ struct ImportedMetadataSheet: View {
 
     private var routingActionsSection: some View {
         Section {
+            if showsArtistTagOptInToggle {
+                Toggle("参考复刻时附带画师词", isOn: $includeArtistTagsWhenReplicatingStyle)
+                    .accessibilityIdentifier(AccessibilityID.Generate.importIncludeArtistTagsToggle)
+            }
+
             Button("存为配方…", systemImage: AppSymbols.stylePreset) {
                 dismiss()
-                onSaveAsRecipe(payload)
+                onSaveAsRecipe(payload, includeArtistTagsWhenReplicatingStyle)
             }
 
             if supportsReferences,
@@ -269,18 +300,18 @@ struct ImportedMetadataSheet: View {
                         if supportsVibe {
                             Button("风格参考", systemImage: AppSymbols.stylePreset) {
                                 dismiss()
-                                onUseAsReference(previewData, .vibe)
+                                onUseAsReference(previewData, .vibe, includeArtistTagsWhenReplicatingStyle)
                             }
                         }
                         if supportsPreciseReference {
                             Button("精准参考", systemImage: AppSymbols.characters) {
                                 dismiss()
-                                onUseAsReference(previewData, .character)
+                                onUseAsReference(previewData, .character, includeArtistTagsWhenReplicatingStyle)
                             }
                         }
                         Button("图生图", systemImage: AppSymbols.photo) {
                             dismiss()
-                            onUseAsReference(previewData, .img2img)
+                            onUseAsReference(previewData, .img2img, false)
                         }
                     } label: {
                         Label("用作参考图…", systemImage: AppSymbols.gallery)
@@ -289,7 +320,7 @@ struct ImportedMetadataSheet: View {
                 } else {
                     Button("用作图生图", systemImage: AppSymbols.photo) {
                         dismiss()
-                        onUseAsReference(previewData, .img2img)
+                        onUseAsReference(previewData, .img2img, false)
                     }
                 }
             }
@@ -336,8 +367,8 @@ struct ImportedMetadataSheet: View {
                     ]
                 )
             ),
-            onApply: { _ in },
-            onSaveAsRecipe: { _ in }
+            onApply: { _, _ in },
+            onSaveAsRecipe: { _, _ in }
         )
     }
 #endif

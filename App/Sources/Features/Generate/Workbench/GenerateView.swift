@@ -9,12 +9,14 @@ struct GenerateView: View {
     var gallery: GalleryModel?
     var onSaveStylePreset: ((GalleryRecord) -> Void)?
     var onPresentImg2Prompt: ((Data, Img2PromptRequestContext.Origin, Bool) -> Void)?
+    var onPresentLocalUpscale: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var lightboxNamespace
-    @FocusState private var focusedField: PromptEditorField?
+    @State private var focusedField: PromptEditorField?
     @AccessibilityFocusState private var promptAccessibilityFocus: GeneratePromptSurfaceView.AccessibilityFocusTarget?
     @State private var mediaIntake = GenerateMediaIntakeCoordinator()
+    @State private var lightboxRegistry = GenerateLightboxTransitionRegistry()
+    @State private var lightboxBridge = GenerateLightboxSessionBridge()
     @State private var composerHeight: CGFloat = 100
     @State private var promptSurfaceContainerHeight: CGFloat = 0
     @State private var showsEditorToolbar = false
@@ -27,7 +29,9 @@ struct GenerateView: View {
     @State private var accessibilityFocusTask: Task<Void, Never>?
     @State private var pendingSaveStylePresetRecordAfterLightboxDismiss: GalleryRecord?
     @State private var pendingImg2PromptDataAfterLightboxDismiss: Data?
+    @State private var pendingLocalUpscaleAfterLightboxDismiss = false
     @State private var pendingAfterActiveSheetDismiss: (() -> Void)?
+    @State private var deferredModalTask: Task<Void, Never>?
 
     private var promptCardAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.38)
@@ -81,9 +85,12 @@ struct GenerateView: View {
                 if isRegularLayout {
                     GenerateStageView(
                         model: model,
-                        lightboxNamespace: lightboxNamespace,
+                        gallery: gallery,
+                        lightboxRegistry: lightboxRegistry,
+                        onLocalUpscale: onPresentLocalUpscale,
                         onSaveStylePreset: saveCurrentStageAsStylePresetHandler,
-                        onImg2Prompt: img2PromptStageImageHandler
+                        onImg2Prompt: img2PromptStageImageHandler,
+                        onActivateEmptyCanvas: activateRegularEmptyCanvas
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -143,10 +150,10 @@ struct GenerateView: View {
                     case .customResolution:
                         model.activeSheet = nil
                         openRegularCustomResolution()
-                    case .stylePresets:
+                    case .stylePresets, .styleComparison:
                         model.activeSheet = nil
                         openWorkbenchPanel(.stylePresets)
-                    case .multiCharacter, .references, .refine, .enhance:
+                    case .multiCharacter, .references, .queue, .refine, .enhance:
                         break
                     }
                 }
@@ -163,6 +170,7 @@ struct GenerateView: View {
             cancelPendingPromptTasks()
             mediaIntake.cancelPendingTasks()
         }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.75), trigger: model.submitFeedbackCount)
         .sensoryFeedback(.success, trigger: model.completionFeedbackCount)
         .sensoryFeedback(.success, trigger: model.photoSaveSuccessFeedbackCount)
         .sensoryFeedback(.error, trigger: model.photoSaveErrorFeedbackCount)
@@ -182,19 +190,25 @@ struct GenerateView: View {
                 supportsReferences: model.supportsReferenceImagesForActiveServer,
                 supportsVibe: model.supportsVibeTransferForActiveContext,
                 supportsPreciseReference: model.supportsDirectorReferencesForActiveContext,
-                onApply: { metadata in
-                    model.applyImportedMetadata(metadata)
+                onApply: { metadata, includeArtistTags in
+                    model.applyImportedMetadata(metadata, includeArtistTags: includeArtistTags)
                 },
-                onSaveAsRecipe: { selectedPayload in
+                onSaveAsRecipe: { selectedPayload, includeArtistTags in
                     mediaIntake.pendingPostImportAction = .saveRecipe(
                         StylePresetDraft.fromImportedMetadata(
                             selectedPayload.metadata,
-                            coverImageData: selectedPayload.previewData
+                            coverImageData: selectedPayload.previewData,
+                            includeArtistTagsWhenHasVibe: includeArtistTags
                         )
                     )
                 },
-                onUseAsReference: { data, mode in
-                    mediaIntake.pendingPostImportAction = .openReference(data, mode)
+                onUseAsReference: { data, mode, includeArtistTags in
+                    mediaIntake.pendingPostImportAction = .openReference(
+                        data,
+                        mode,
+                        sourcePrompt: payload.metadata.prompt,
+                        includeArtistTags: includeArtistTags
+                    )
                 }
             )
         }
@@ -222,18 +236,24 @@ struct GenerateView: View {
                 onPresentImg2Prompt: onPresentImg2Prompt
             )
         }
-        .fullScreenCover(
-            isPresented: $model.isLightboxPresented,
-            onDismiss: handleLightboxDismiss
-        ) {
-            GenerateImageLightboxView(
-                model: model,
-                gallery: gallery,
-                onSaveStylePreset: lightboxSaveStylePresetHandler,
-                onImg2Prompt: lightboxImg2PromptHandler
-            )
-            .presentationDragIndicator(.hidden)
-            .navigationTransition(.zoom(sourceID: "generate-stage-artwork", in: lightboxNamespace))
+        .background {
+            GenerateLightboxPresenter(
+                isPresented: $model.isLightboxPresented,
+                registry: lightboxRegistry,
+                bridge: lightboxBridge,
+                onDismiss: handleLightboxDismiss
+            ) {
+                GenerateImageLightboxView(
+                    model: model,
+                    gallery: gallery,
+                    lightboxBridge: lightboxBridge,
+                    onSaveStylePreset: lightboxSaveStylePresetHandler,
+                    onImg2Prompt: lightboxImg2PromptHandler,
+                    onLocalUpscale: lightboxLocalUpscaleHandler
+                )
+            }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
         }
         .fullScreenCover(item: $model.activeInpaintSession) { session in
             InpaintCanvasView(model: model, sourceImageData: session.sourceImageData)
@@ -275,9 +295,14 @@ struct GenerateView: View {
         VStack(spacing: 0) {
             GenerateStageView(
                 model: model,
-                lightboxNamespace: lightboxNamespace,
+                gallery: gallery,
+                lightboxRegistry: lightboxRegistry,
+                onLocalUpscale: onPresentLocalUpscale,
                 onSaveStylePreset: saveCurrentStageAsStylePresetHandler,
-                onImg2Prompt: img2PromptStageImageHandler
+                onImg2Prompt: img2PromptStageImageHandler,
+                onActivateEmptyCanvas: {
+                    openPromptEditing(segment: .positive)
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -377,7 +402,26 @@ struct GenerateView: View {
                 }
             }
 
-            if model.hasCompletedArtwork, model.errorState == nil {
+            let showsQueueStatus = model.isGenerating || model.queue.isActive
+            let showsArtworkActions = model.hasCompletedArtwork && model.errorState == nil
+
+            if showsQueueStatus {
+                ToolbarItem(placement: .topBarTrailing) {
+                    GenerateQueueStatusIndicatorView(
+                        queue: model.queue,
+                        style: .toolbar,
+                        onTap: { model.activeSheet = .queue },
+                        onStopCurrent: { model.stopCurrentGeneration() },
+                        onStopAll: { model.stopGeneration() }
+                    )
+                }
+
+                if showsArtworkActions || isRegularLayout {
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
+            }
+
+            if showsArtworkActions {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     GenerateShareToolbarButton(model: model)
 
@@ -388,6 +432,7 @@ struct GenerateView: View {
                         onOpenSketchCanvas: { model.openSketchCanvasForSelectedImage() },
                         onGenerateVariations: { model.generateVariationsForSelectedImage() },
                         onOpenRefine: { model.activeSheet = .refine },
+                        onLocalUpscale: onPresentLocalUpscale,
                         onSaveStylePreset: saveCurrentStageAsStylePresetHandler,
                         onImg2Prompt: img2PromptStageImageHandler,
                         onSaveToPhotos: { Task { await model.saveSelectedImageToPhotos() } }
@@ -449,6 +494,16 @@ struct GenerateView: View {
                     pendingAfterActiveSheetDismiss = action
                 }
             )
+        case .styleComparison:
+            StylePresetPickerSheet(
+                model: model,
+                initialComparisonMode: true,
+                onSchedulePostSheetAction: { action in
+                    pendingAfterActiveSheetDismiss = action
+                }
+            )
+        case .queue:
+            GenerateQueueSheet(model: model)
         case .refine:
             RefineToolsSheet(model: model)
         case .enhance:
@@ -476,6 +531,12 @@ struct GenerateView: View {
         } else {
             activeWorkbenchPanel = panel
         }
+    }
+
+    private func activateRegularEmptyCanvas() {
+        model.activePromptSegment = .positive
+        openWorkbenchPanel(.prompt)
+        focusedField = model.promptEditorMode == .tags ? .draft : .text
     }
 
     private func openRegularSeedEditor() {
@@ -581,6 +642,8 @@ struct GenerateView: View {
         segmentResetTask = nil
         accessibilityFocusTask?.cancel()
         accessibilityFocusTask = nil
+        deferredModalTask?.cancel()
+        deferredModalTask = nil
     }
 
     private var img2PromptImportHandler: ((MetadataImportSource) -> Void)? {
@@ -618,7 +681,11 @@ struct GenerateView: View {
     private func handlePostActiveSheetDismiss() {
         guard let action = pendingAfterActiveSheetDismiss else { return }
         pendingAfterActiveSheetDismiss = nil
-        action()
+        deferredModalTask?.cancel()
+        deferredModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+            action()
+            deferredModalTask = nil
+        }
     }
 
     private var lightboxSaveStylePresetHandler: ((GalleryRecord) -> Void)? {
@@ -635,18 +702,37 @@ struct GenerateView: View {
         }
     }
 
-    private func handleLightboxDismiss() {
-        model.performPendingPostLightboxAction()
-        if let record = pendingSaveStylePresetRecordAfterLightboxDismiss {
-            pendingSaveStylePresetRecordAfterLightboxDismiss = nil
-            onSaveStylePreset?(record)
+    private var lightboxLocalUpscaleHandler: (() -> Void)? {
+        guard onPresentLocalUpscale != nil else { return nil }
+        return {
+            pendingLocalUpscaleAfterLightboxDismiss = true
         }
-        if let imageData = pendingImg2PromptDataAfterLightboxDismiss {
-            pendingImg2PromptDataAfterLightboxDismiss = nil
-            mediaIntake.presentNormalizedImg2Prompt(
-                from: imageData,
-                onPresentImg2Prompt: onPresentImg2Prompt
-            )
+    }
+
+    private func handleLightboxDismiss() {
+        let saveRecord = pendingSaveStylePresetRecordAfterLightboxDismiss
+        pendingSaveStylePresetRecordAfterLightboxDismiss = nil
+        let img2PromptData = pendingImg2PromptDataAfterLightboxDismiss
+        pendingImg2PromptDataAfterLightboxDismiss = nil
+        let openLocalUpscale = pendingLocalUpscaleAfterLightboxDismiss
+        pendingLocalUpscaleAfterLightboxDismiss = false
+
+        deferredModalTask?.cancel()
+        deferredModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+            model.performPendingPostLightboxAction()
+            if let saveRecord {
+                onSaveStylePreset?(saveRecord)
+            }
+            if let img2PromptData {
+                mediaIntake.presentNormalizedImg2Prompt(
+                    from: img2PromptData,
+                    onPresentImg2Prompt: onPresentImg2Prompt
+                )
+            }
+            if openLocalUpscale {
+                onPresentLocalUpscale?()
+            }
+            deferredModalTask = nil
         }
     }
 

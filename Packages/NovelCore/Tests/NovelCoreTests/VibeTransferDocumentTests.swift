@@ -218,5 +218,10 @@ struct VibeTransferDocumentTests {
         #expect(throws: VibeTransferError.invalidPNGData) {
             _ = try RecipePNGCardCodec.extract(fromPNG: Data("not-a-png".utf8))
         }
+
+        // 压缩 iTXt 载荷解压超限时应精准抛出 .payloadTooLarge 而非 .invalidJSON
+        #expect(throws: VibeTransferError.payloadTooLarge) {
+            _ = try RecipePNGCardCodec.extract(fromPNG: embeddedPNG, maxBytes: 16)
+        }
     }
 }

@@ -13,9 +13,9 @@ extension GalleryGridViewController {
             return
         }
 
-        // 推入大图前即刻预热当前目标（veryHigh）及左右相邻页（high），使首帧与首次翻页直出高清位图
+        // 推入大图前即刻预热当前目标（veryHigh）及左右相邻页（high），通过 DiffableDataSource O(1) 定位下标
         var itemsToPrewarm: [GalleryItem] = [targetItem]
-        if let idx = items.firstIndex(where: { $0.id == id }) {
+        if let idx = dataSource.indexPath(for: id)?.item {
             for offset in [-1, 1] {
                 let neighborIdx = idx + offset
                 if items.indices.contains(neighborIdx) {
@@ -33,6 +33,9 @@ extension GalleryGridViewController {
             sessionState: sessionState,
             onApplySameStyle: { [weak self] record in
                 self?.onApplySameStyle(record)
+            },
+            onReplicateStyle: { [weak self] record, includeArtistTags in
+                self?.onOpenArtworkAction?(record, .replicateStyle(includeArtistTags: includeArtistTags))
             },
             onDismiss: { [weak self] postAction in
                 self?.popViewer(then: postAction)
@@ -203,6 +206,16 @@ extension GalleryGridViewController {
                 }
             )
         }
+        creationChildren.append(
+            UIAction(
+                title: String(localized: "本地放大…"),
+                image: UIImage(systemName: AppSymbols.upscale)
+            ) { [weak self] _ in
+                self?.popViewer { [weak self] in
+                    self?.onLocalUpscale(record)
+                }
+            }
+        )
         if !creationChildren.isEmpty {
             groups.append(
                 UIMenu(title: "", options: .displayInline, children: creationChildren)

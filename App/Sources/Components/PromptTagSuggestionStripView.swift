@@ -88,7 +88,7 @@ struct PromptTagSuggestionStripView: View {
                 Text(suggestions.count, format: .number)
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .contentTransition(.numericText())
+                    .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
                     .foregroundStyle(Color(.tertiaryLabel))
                 Spacer()
             }
@@ -128,7 +128,7 @@ struct PromptTagSuggestionStripView: View {
             .foregroundStyle(Color(.secondaryLabel))
             .frame(width: 32, height: 32)
             .background(Color.primary.opacity(0.08), in: .circle)
-            .contentShape(.circle)
+            .contentShape(.circle.inset(by: -6))
         }
         .buttonStyle(.plain)
         .padding(.top, 6)
@@ -184,7 +184,7 @@ struct PromptTagSuggestionStripView: View {
             )
             .contentShape(.capsule)
         }
-        .buttonStyle(SuggestionCapsuleButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.compactControl)
         .accessibilityLabel(Self.accessibilityLabel(for: item))
     }
 
@@ -222,7 +222,7 @@ struct PromptTagSuggestionStripView: View {
             .background(Color.accentColor.opacity(0.14), in: .capsule)
             .contentShape(.capsule)
         }
-        .buttonStyle(SuggestionCapsuleButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.compactControl)
         .accessibilityLabel("下载共现预测词包")
     }
 
@@ -239,20 +239,6 @@ struct PromptTagSuggestionStripView: View {
             }
         }
         return parts.joined(separator: "，")
-    }
-}
-
-private struct SuggestionCapsuleButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.94 : 1.0))
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.14),
-                value: configuration.isPressed
-            )
     }
 }
 

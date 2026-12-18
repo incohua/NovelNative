@@ -33,6 +33,7 @@ struct AcknowledgementDetailView: View {
                     .textSelection(.enabled)
             }
         }
+        .settingsRegularContentWidth()
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
     }

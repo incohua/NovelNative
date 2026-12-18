@@ -33,6 +33,7 @@ struct OnboardingView: View {
             set: { newValue in
                 guard mode != newValue else { return }
                 focusedField = nil
+                resetConnectionTestResult()
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     mode = newValue
                 }
@@ -45,6 +46,7 @@ struct OnboardingView: View {
             get: { customStyle },
             set: { newValue in
                 guard customStyle != newValue else { return }
+                resetConnectionTestResult()
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                     customStyle = newValue
                 }
@@ -105,6 +107,7 @@ struct OnboardingView: View {
                                     .padding(.horizontal, 16)
                                     .frame(minHeight: 48)
                                     .onChange(of: customURL) { _, newValue in
+                                        resetConnectionTestResult()
                                         let lower = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                                             .lowercased()
                                         if lower.hasSuffix("/v1") || lower.hasSuffix("/v1/") {
@@ -132,6 +135,9 @@ struct OnboardingView: View {
                             .autocorrectionDisabled()
                             .focused($focusedField, equals: .token)
                             .accessibilityIdentifier(AccessibilityID.Onboarding.tokenField)
+                            .onChange(of: token) { _, _ in
+                                resetConnectionTestResult()
+                            }
                             Button(action: pasteFromClipboard) {
                                 Image(systemName: AppSymbols.pasteboard)
                                     .font(.subheadline.weight(.medium))
@@ -146,6 +152,25 @@ struct OnboardingView: View {
                         .frame(minHeight: 52)
                         .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
                         .sensoryFeedback(.success, trigger: pasteFeedbackCount)
+
+                        Button(action: runConnectionTest) {
+                            HStack(spacing: 10) {
+                                Text("测试连接")
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                connectionStatusView
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 50)
+                            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
+                            .contentShape(.rect(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(
+                            model.connectionTestResult == .testing
+                                || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
 
                         if let errorMessage = model.errorMessage {
                             Text(errorMessage)
@@ -168,6 +193,7 @@ struct OnboardingView: View {
                         .accessibilityIdentifier(AccessibilityID.Onboarding.continueButton)
                     }
                     .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.errorMessage)
+                    .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.connectionTestResult)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
@@ -180,8 +206,76 @@ struct OnboardingView: View {
                         .accessibilityIdentifier(AccessibilityID.Onboarding.skipButton)
                 }
             }
+            .onAppear {
+                model.connectionTestResult = .idle
+            }
+            .onDisappear {
+                model.connectionTestResult = .idle
+            }
         }
         .presentationSizing(.form)
+    }
+
+    @ViewBuilder
+    private var connectionStatusView: some View {
+        switch model.connectionTestResult {
+        case .idle:
+            EmptyView()
+        case .testing:
+            ProgressView()
+                .transition(.opacity)
+        case .succeeded(let milliseconds):
+            HStack(spacing: 6) {
+                Image(systemName: AppSymbols.copied)
+                    .font(.footnote.weight(.bold))
+                Text("连接成功")
+                    .font(.footnote.weight(.medium))
+                Text("\(milliseconds.formatted()) ms")
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.green)
+            .lineLimit(1)
+            .transition(.opacity)
+        case .failed(let message):
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .transition(.opacity)
+        }
+    }
+
+    private func resetConnectionTestResult() {
+        if model.connectionTestResult != .idle {
+            model.connectionTestResult = .idle
+        }
+    }
+
+    private func buildCurrentDraft() -> ServerEditorDraft {
+        switch mode {
+        case .official:
+            return .official(existingToken: token)
+        case .custom:
+            return ServerEditorDraft(
+                id: UUID(),
+                kind: .custom,
+                isNewCustomServer: true,
+                apiStyle: customStyle,
+                name: customName,
+                baseURLString: customURL,
+                token: token
+            )
+        }
+    }
+
+    private func runConnectionTest() {
+        focusedField = nil
+        let draft = buildCurrentDraft()
+        Task {
+            await model.testConnection(for: draft)
+        }
     }
 
     private func pasteFromClipboard() {
@@ -200,21 +294,7 @@ struct OnboardingView: View {
 
     private func submitOnboarding() {
         focusedField = nil
-        let draft: ServerEditorDraft
-        switch mode {
-        case .official:
-            draft = .official(existingToken: token)
-        case .custom:
-            draft = ServerEditorDraft(
-                id: UUID(),
-                kind: .custom,
-                isNewCustomServer: true,
-                apiStyle: customStyle,
-                name: customName,
-                baseURLString: customURL,
-                token: token
-            )
-        }
+        let draft = buildCurrentDraft()
 
         let saved = withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
             model.saveDraft(draft)

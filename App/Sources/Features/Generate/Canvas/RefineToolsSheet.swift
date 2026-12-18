@@ -42,15 +42,6 @@ struct RefineToolsSheet: View {
         (.declutter, "去杂物", AppSymbols.toolDeclutter),
     ]
 
-    private static let featuredEmotions: [DirectorEmotion] = [
-        .happy,
-        .shy,
-        .irritated,
-        .angry,
-        .surprised,
-        .neutral,
-    ]
-
     private var sourceDimensions: (width: Int, height: Int) {
         model.selectedImageDimensions
     }
@@ -107,9 +98,12 @@ struct RefineToolsSheet: View {
                         Text("2x 放大").tag(RefineMode.upscale2x)
                     }
                     .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier(AccessibilityID.Refine.modePicker)
+                }
 
+                Section {
                     if mode == .director {
                         Picker("工具", selection: $selectedTool) {
                             ForEach(Self.selectableTools, id: \.kind) { item in
@@ -216,13 +210,12 @@ struct RefineToolsSheet: View {
     private var directorToolOptionsSection: some View {
         if selectedTool == .emotion {
             Section("表情选项") {
-                emotionQuickChips
-                Picker("全部表情", selection: $selectedEmotion) {
+                Picker("表情", selection: $selectedEmotion) {
                     ForEach(DirectorEmotion.allCases, id: \.self) { emotion in
                         Text(NovelParameterLabels.directorEmotionTitle(emotion)).tag(emotion)
                     }
                 }
-                TextField("补充表情词（可选）", text: $emotionPrompt)
+                TextField("补充表情词", text: $emotionPrompt)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focusedPrompt, equals: .emotion)
@@ -237,7 +230,7 @@ struct RefineToolsSheet: View {
             .transition(.opacity)
         } else if selectedTool == .colorize {
             Section("上色选项") {
-                TextField("配色提示词（可选）", text: $colorizePrompt)
+                TextField("配色提示词", text: $colorizePrompt)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focusedPrompt, equals: .colorize)
@@ -256,37 +249,6 @@ struct RefineToolsSheet: View {
             }
             .transition(.opacity)
         }
-    }
-
-    private var emotionQuickChips: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 68), spacing: 8)],
-            alignment: .leading,
-            spacing: 8
-        ) {
-            ForEach(Self.featuredEmotions, id: \.self) { emotion in
-                let isSelected = selectedEmotion == emotion
-                Button {
-                    withAnimation(transitionAnimation) {
-                        selectedEmotion = emotion
-                    }
-                } label: {
-                    Text(NovelParameterLabels.directorEmotionTitle(emotion))
-                        .font(.footnote.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(
-                            isSelected ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemFill),
-                            in: .capsule
-                        )
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     private func submitSelectedOperation() {

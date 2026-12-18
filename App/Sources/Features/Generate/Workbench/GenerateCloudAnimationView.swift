@@ -1,66 +1,72 @@
+import Accelerate
 import CoreGraphics
 import SwiftUI
+import UIKit
 
-/// 仿 ChatGPT 图像生成动画的画布层：
-/// - 等待/潜空间阶段（无预览帧）：静谧克制的磨砂玻璃画布 + 柔和缓慢呼吸渐变 + 自上而下的微光扫描薄纱；
-/// - 流式预览阶段（有中间帧）：按步数逐帧插值推进的自上而下渐进清晰揭示（上部逐帧锐化、下部保留柔焦磨砂与羽化亮边），
-///   帧间交叉淡化并与成图保持 1:1 比例对齐，完成时平滑消散为清晰终图。
+/// 克制的生成等待与流式渐进清晰画布层：
+/// - 等待/潜空间阶段（无预览帧）：静谧克制的磨砂玻璃画布 + 柔和缓慢呼吸渐变 + 中性细描边（30fps 低功耗驱动，预览就绪即停绘）；
+/// - 流式预览阶段（有中间帧）：后台一次性生成预模糊缓冲，由 Core Animation `CAGradientLayer` 遮罩在 Render Server 120Hz
+///   平滑自上而下揭示清晰画面，彻底消除主线程 120fps `TimelineView` 重建与双份实时高斯模糊开销。
 struct GenerateCloudAnimationView: View {
     let previewData: Data?
+    var precomputedFingerprint: String? = nil
     var completedSteps: Int?
     var totalSteps: Int = 28
     var isCompleting: Bool = false
     var isQueued: Bool = false
 
-    @State private var currentPreview: CGImage?
-    @State private var previousPreview: CGImage?
-    @State private var frameBlend: Double = 1.0
+    @State private var decodedPreview: DecodedPreviewPair?
+    @State private var loadedPreviewFingerprint: String?
     @State private var previewAppearOpacity: Double = 0.0
-
-    // 通过 TimelineView 逐帧做三次缓出插值，确保 LinearGradient 羽化遮罩与柔光前沿在 60/120fps 下真正连续滑落
-    @State private var revealFrom: Double = 0.0
-    @State private var revealTo: Double = 0.0
-    @State private var revealStartDate: Date = Date.now
-    @State private var revealDuration: Double = 0.55
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let scanCycleDuration: Double = 2.1
-    private static let curtainFeather: Double = 0.22
+    private static let scanCycleDuration: Double = 2.8
+    private static let waitingFrameInterval: TimeInterval = 1.0 / 30.0
+
+    private var previewFingerprint: String? {
+        guard let previewData, !previewData.isEmpty else { return nil }
+        return precomputedFingerprint ?? DataImageView.fingerprint(for: previewData)
+    }
+
+    private var isCoveredByPreview: Bool {
+        decodedPreview != nil && previewAppearOpacity >= 0.999
+    }
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || (isQueued && currentPreview == nil))) { context in
-            let now = context.date
-            let elapsed = reduceMotion ? 0.0 : now.timeIntervalSinceReferenceDate
-            let revealProgress = currentRevealProgress(at: now)
-
-            ZStack {
-                latentFrostedBase(elapsed: elapsed)
-
-                if let currentPreview {
-                    progressiveRevealLayer(
-                        current: currentPreview,
-                        previous: previousPreview,
-                        revealProgress: revealProgress,
-                        elapsed: elapsed
-                    )
-                    .opacity(previewAppearOpacity)
+        ZStack {
+            if !isCoveredByPreview {
+                if reduceMotion || (isQueued && decodedPreview == nil) {
+                    latentFrostedBase(elapsed: 0.0)
+                } else {
+                    TimelineView(
+                        .periodic(
+                            from: .now,
+                            by: Self.waitingFrameInterval
+                        )
+                    ) { context in
+                        latentFrostedBase(elapsed: context.date.timeIntervalSinceReferenceDate)
+                    }
                 }
+            }
 
-                perimeterRim
+            if let decodedPreview {
+                ProgressivePreviewCurtainView(
+                    sharpImage: decodedPreview.sharp,
+                    blurredImage: decodedPreview.blurred,
+                    revealProgress: targetRevealProgress,
+                    isCompleting: isCompleting,
+                    isDark: colorScheme == .dark,
+                    reduceMotion: reduceMotion
+                )
+                .opacity(previewAppearOpacity)
             }
+
+            perimeterRim
         }
-        .task(id: previewData) {
-            await decodeAndCrossfadePreview(previewData)
-        }
-        .onChange(of: targetRevealProgress, initial: true) { _, target in
-            advanceReveal(to: target, duration: isCompleting ? 0.44 : 0.58)
-        }
-        .onChange(of: isCompleting) { _, completing in
-            if completing {
-                advanceReveal(to: 1.0, duration: 0.44)
-            }
+        .task(id: previewFingerprint) {
+            await decodeAndApplyPreview(data: previewData, fingerprint: previewFingerprint)
         }
         .accessibilityLabel("正在生成图像")
     }
@@ -69,7 +75,7 @@ struct GenerateCloudAnimationView: View {
         if isCompleting {
             return 1.0
         }
-        guard currentPreview != nil else {
+        guard decodedPreview != nil else {
             return 0.0
         }
         if let completedSteps, totalSteps > 0 {
@@ -83,63 +89,123 @@ struct GenerateCloudAnimationView: View {
         return 0.24
     }
 
-    private func currentRevealProgress(at now: Date) -> Double {
-        guard !reduceMotion, revealDuration > 0 else {
-            return revealTo
-        }
-        let elapsed = max(0.0, now.timeIntervalSince(revealStartDate))
-        let normalized = min(1.0, elapsed / revealDuration)
-        let inverse = 1.0 - normalized
-        let easedOut = 1.0 - inverse * inverse * inverse
-        return revealFrom + (revealTo - revealFrom) * easedOut
-    }
-
-    private func advanceReveal(to target: Double, duration: Double) {
-        let clampedTarget = min(1.0, max(0.0, target))
-        let now = Date.now
-        let current = currentRevealProgress(at: now)
-        revealFrom = current
-        revealTo = clampedTarget
-        revealStartDate = now
-        revealDuration = reduceMotion ? 0.0 : duration
-    }
-
-    private func decodeAndCrossfadePreview(_ data: Data?) async {
-        guard let data, !data.isEmpty else {
-            currentPreview = nil
-            previousPreview = nil
-            frameBlend = 1.0
+    private func decodeAndApplyPreview(data: Data?, fingerprint: String?) async {
+        guard let data, !data.isEmpty, let fingerprint else {
+            decodedPreview = nil
+            loadedPreviewFingerprint = nil
             previewAppearOpacity = 0.0
-            revealFrom = 0.0
-            revealTo = 0.0
-            revealStartDate = Date.now
             return
         }
-        guard let decoded = await Self.decodePreview(from: data), !Task.isCancelled else {
+        if loadedPreviewFingerprint == fingerprint, decodedPreview != nil {
             return
         }
-        if currentPreview == nil {
-            currentPreview = decoded
-            previousPreview = nil
-            frameBlend = 1.0
-            let appearDuration = reduceMotion ? 0.15 : (isCompleting ? 0.18 : 0.36)
+        guard let decoded = await Self.decodePreviewPair(from: data), !Task.isCancelled else {
+            return
+        }
+        let wasEmpty = decodedPreview == nil
+        loadedPreviewFingerprint = fingerprint
+        decodedPreview = decoded
+        if wasEmpty {
+            let appearDuration = reduceMotion ? 0.15 : (isCompleting ? 0.18 : 0.34)
             withAnimation(.easeOut(duration: appearDuration)) {
                 previewAppearOpacity = 1.0
-            }
-            advanceReveal(to: targetRevealProgress, duration: isCompleting ? 0.44 : 0.62)
-        } else {
-            previousPreview = currentPreview
-            currentPreview = decoded
-            frameBlend = 0.0
-            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.26)) {
-                frameBlend = 1.0
             }
         }
     }
 
     @concurrent
-    private static func decodePreview(from data: Data) async -> CGImage? {
-        DataImageView.decodeCGImage(from: data, maxPixelSize: 1_024)
+    private nonisolated static func decodePreviewPair(from data: Data) async -> DecodedPreviewPair? {
+        guard let sharp = DataImageView.decodeCGImage(from: data, maxPixelSize: 1_024) else {
+            return nil
+        }
+        let blurred = makePreblurredImage(from: sharp) ?? sharp
+        return DecodedPreviewPair(sharp: sharp, blurred: blurred)
+    }
+
+    /// 在后台线程用 `vImageBoxConvolve_ARGB8888` 一次性生成缩小预模糊位图，替代 120fps 实时 `.blur(radius: 26)`。
+    private nonisolated static func makePreblurredImage(from source: CGImage) -> CGImage? {
+        let srcWidth = source.width
+        let srcHeight = source.height
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
+
+        let maxSide: CGFloat = 240
+        let scale = min(1.0, maxSide / CGFloat(max(srcWidth, srcHeight)))
+        let width = max(16, Int((CGFloat(srcWidth) * scale).rounded()))
+        let height = max(16, Int((CGFloat(srcHeight) * scale).rounded()))
+        let bytesPerRow = width * 4
+        let byteCount = bytesPerRow * height
+
+        var bufferA = [UInt8](repeating: 0, count: byteCount)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+
+        let drew = bufferA.withUnsafeMutableBytes { rawPtr -> Bool in
+            guard let base = rawPtr.baseAddress,
+                let ctx = CGContext(
+                    data: base,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            else {
+                return false
+            }
+            ctx.interpolationQuality = .medium
+            ctx.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return nil }
+
+        var bufferB = [UInt8](repeating: 0, count: byteCount)
+        let kernel: UInt32 = 17
+        let flags = vImage_Flags(kvImageEdgeExtend)
+
+        let convolved = bufferA.withUnsafeMutableBytes { ptrA -> Bool in
+            bufferB.withUnsafeMutableBytes { ptrB -> Bool in
+                guard let baseA = ptrA.baseAddress, let baseB = ptrB.baseAddress else { return false }
+                var imgA = vImage_Buffer(
+                    data: baseA,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: bytesPerRow
+                )
+                var imgB = vImage_Buffer(
+                    data: baseB,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: bytesPerRow
+                )
+                // 三次 Box Convolve 数学等价于高质量平滑高斯模糊，耗时 < 1.5ms
+                guard
+                    vImageBoxConvolve_ARGB8888(&imgA, &imgB, nil, 0, 0, kernel, kernel, nil, flags) == kvImageNoError,
+                    vImageBoxConvolve_ARGB8888(&imgB, &imgA, nil, 0, 0, kernel, kernel, nil, flags) == kvImageNoError,
+                    vImageBoxConvolve_ARGB8888(&imgA, &imgB, nil, 0, 0, kernel, kernel, nil, flags) == kvImageNoError
+                else {
+                    return false
+                }
+                return true
+            }
+        }
+        guard convolved else { return nil }
+
+        let data = Data(bufferB)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
     }
 
     // MARK: - 等待 / 潜空间磨砂画布
@@ -148,10 +214,10 @@ struct GenerateCloudAnimationView: View {
         ZStack {
             calmAtmosphericMesh(elapsed: elapsed)
             ambientBreathBloom(elapsed: elapsed)
-            if currentPreview == nil && !isQueued {
+            if decodedPreview == nil && !isQueued {
                 waitingTopToBottomShimmer(elapsed: elapsed)
             }
-            if currentPreview == nil {
+            if decodedPreview == nil {
                 waitingFocalSymbol(elapsed: elapsed)
             }
         }
@@ -237,7 +303,7 @@ struct GenerateCloudAnimationView: View {
                 let bandHeight = proxy.size.height * 0.48
                 let offsetY = -bandHeight + (proxy.size.height + bandHeight) * eased
                 let edgeFade = sin(raw * .pi)
-                let peakAlpha = (colorScheme == .dark ? 0.22 : 0.64) * edgeFade
+                let peakAlpha = (colorScheme == .dark ? 0.11 : 0.34) * edgeFade
 
                 LinearGradient(
                     stops: [
@@ -252,156 +318,6 @@ struct GenerateCloudAnimationView: View {
                 )
                 .frame(height: bandHeight)
                 .offset(y: offsetY)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    // MARK: - 流式自上而下渐进清晰揭示层
-
-    private func progressiveRevealLayer(
-        current: CGImage,
-        previous: CGImage?,
-        revealProgress: Double,
-        elapsed: Double
-    ) -> some View {
-        let frontier = -0.18 + revealProgress * 1.44
-        let curtainTop = frontier - Self.curtainFeather
-        let curtainVisible = curtainTop < 1.0
-        let residualBlur: Double =
-            if isCompleting {
-                max(0.0, (1.0 - revealProgress) * 4.0)
-            } else if reduceMotion {
-                max(0.0, (1.0 - revealProgress) * 7.5)
-            } else {
-                max(0.0, (1.0 - revealProgress) * 5.2)
-            }
-
-        return ZStack {
-            // 上部清晰 / 渐进锐化层：与最终 DataImageView 保持 1:1 .fit 几何一致，完成时零缩放跳变
-            crossfadedPreview(current: current, previous: previous)
-                .blur(radius: residualBlur, opaque: true)
-
-            // 下部重度柔焦磨砂幕布：通过羽化渐变遮罩自上而下平滑滑落消散
-            if curtainVisible {
-                ZStack {
-                    crossfadedPreview(current: current, previous: previous)
-                        .blur(radius: 26, opaque: true)
-
-                    Rectangle()
-                        .fill(
-                            Color.white.opacity(
-                                colorScheme == .dark ? 0.055 : 0.16
-                            )
-                        )
-                }
-                .mask {
-                    curtainMask(frontier: frontier)
-                }
-                .allowsHitTesting(false)
-            }
-
-            // 沿清晰/模糊交界处滑落的柔光扫描带 + 未揭示区的静谧微光
-            if !reduceMotion, curtainVisible {
-                frontierLuminousVeil(frontier: frontier, elapsed: elapsed)
-            }
-        }
-    }
-
-    private func crossfadedPreview(current: CGImage, previous: CGImage?) -> some View {
-        ZStack {
-            if let previous, frameBlend < 0.999 {
-                Image(decorative: previous, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-            }
-
-            Image(decorative: current, scale: 1.0)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .opacity(previous == nil ? 1.0 : frameBlend)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func curtainMask(frontier: Double) -> some View {
-        let start = min(1.0, max(0.0, frontier - Self.curtainFeather))
-        let mid = min(1.0, max(start, frontier))
-        let end = min(1.0, max(mid, frontier + Self.curtainFeather))
-
-        return LinearGradient(
-            stops: [
-                .init(color: .clear, location: start),
-                .init(color: .white.opacity(0.46), location: mid),
-                .init(color: .white, location: end),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private func frontierLuminousVeil(frontier: Double, elapsed: Double) -> some View {
-        GeometryReader { proxy in
-            let clampedFrontier = min(1.15, max(-0.12, frontier))
-            let veilFade = max(0.0, min(1.0, (1.14 - clampedFrontier) / 0.24))
-            let breath = 0.78 + 0.22 * sin(elapsed * 2.6)
-            let glowPeak = (colorScheme == .dark ? 0.34 : 0.42) * veilFade * breath
-            let linePeak = (colorScheme == .dark ? 0.72 : 0.88) * veilFade * breath
-
-            let glowHeight: CGFloat = 36
-            let centerY = proxy.size.height * clampedFrontier
-
-            // 清晰/柔焦交界处的中性柔光晕染带 + 细亮扫描线，确保明暗画作上推进前沿都克制可见
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: Color.white.opacity(glowPeak * 0.42), location: 0.32),
-                    .init(color: Color.white.opacity(glowPeak * 0.85), location: 0.50),
-                    .init(color: Color.white.opacity(glowPeak * 0.32), location: 0.70),
-                    .init(color: .clear, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: glowHeight)
-            .offset(y: centerY - glowHeight * 0.5)
-
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(linePeak * 0.25),
-                            Color.white.opacity(linePeak * 0.85),
-                            Color.white.opacity(linePeak * 0.25),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 1.5)
-                .shadow(color: Color.white.opacity(0.28 * veilFade), radius: 3, y: 0)
-                .offset(y: centerY - 0.75)
-
-            // 下方尚未揭示区域的缓慢呼吸扫光，保证步间等待时画面始终细腻有生命力
-            let subCycle = elapsed.truncatingRemainder(dividingBy: 2.2) / 2.2
-            let subStartY = max(0.0, centerY)
-            let remainingHeight = max(0.0, proxy.size.height - subStartY)
-            if remainingHeight > 24, veilFade > 0.05 {
-                let sweepHeight = min(proxy.size.height * 0.38, remainingHeight * 0.9)
-                let sweepOffset = subStartY - sweepHeight * 0.5 + (remainingHeight + sweepHeight * 0.5) * subCycle
-                let sweepAlpha = (colorScheme == .dark ? 0.14 : 0.28) * sin(subCycle * .pi) * veilFade
-
-                LinearGradient(
-                    colors: [
-                        .clear,
-                        Color.white.opacity(sweepAlpha),
-                        .clear,
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: sweepHeight)
-                .offset(y: sweepOffset)
             }
         }
         .allowsHitTesting(false)
@@ -424,53 +340,227 @@ struct GenerateCloudAnimationView: View {
         if isQueued {
             if colorScheme == .dark {
                 return [
-                    Color(white: 0.12),
-                    Color(white: 0.15),
-                    Color(white: 0.12),
-                    Color(white: 0.14),
-                    Color(white: 0.17),
-                    Color(white: 0.14),
-                    Color(white: 0.11),
-                    Color(white: 0.14),
-                    Color(white: 0.11),
+                    Color(white: 0.12), Color(white: 0.15), Color(white: 0.12),
+                    Color(white: 0.14), Color(white: 0.17), Color(white: 0.14),
+                    Color(white: 0.11), Color(white: 0.14), Color(white: 0.11),
                 ]
             }
             return [
-                Color(white: 0.91),
-                Color(white: 0.94),
-                Color(white: 0.90),
-                Color(white: 0.93),
-                Color(white: 0.96),
-                Color(white: 0.92),
-                Color(white: 0.89),
-                Color(white: 0.92),
-                Color(white: 0.90),
+                Color(white: 0.91), Color(white: 0.94), Color(white: 0.90),
+                Color(white: 0.93), Color(white: 0.96), Color(white: 0.92),
+                Color(white: 0.89), Color(white: 0.92), Color(white: 0.90),
             ]
         }
 
         if colorScheme == .dark {
             return [
-                Color(white: 0.14),
-                Color(white: 0.19),
-                Color(white: 0.15),
-                Color(white: 0.17),
-                Color(white: 0.24),
-                Color(white: 0.18),
-                Color(white: 0.12),
-                Color(white: 0.18),
-                Color(white: 0.14),
+                Color(white: 0.14), Color(white: 0.19), Color(white: 0.15),
+                Color(white: 0.17), Color(white: 0.24), Color(white: 0.18),
+                Color(white: 0.12), Color(white: 0.18), Color(white: 0.14),
             ]
         }
         return [
-            Color(white: 0.88),
-            Color(white: 0.93),
-            Color(white: 0.89),
-            Color(white: 0.92),
-            Color(white: 0.98),
-            Color(white: 0.91),
-            Color(white: 0.87),
-            Color(white: 0.92),
-            Color(white: 0.88),
+            Color(white: 0.88), Color(white: 0.93), Color(white: 0.89),
+            Color(white: 0.92), Color(white: 0.98), Color(white: 0.91),
+            Color(white: 0.87), Color(white: 0.92), Color(white: 0.88),
+        ]
+    }
+}
+
+private struct DecodedPreviewPair: Sendable {
+    let sharp: CGImage
+    let blurred: CGImage
+}
+
+/// Core Animation Render Server 驱动的流式渐进清晰揭示层：
+/// 底层承载锐利帧，上层承载后台预模糊帧，通过 `CAGradientLayer` 遮罩 `CABasicAnimation(keyPath: "locations")`
+/// 实现零主线程帧循环的 120Hz 自上而下平滑滑落揭示。
+private struct ProgressivePreviewCurtainView: UIViewRepresentable {
+    let sharpImage: CGImage
+    let blurredImage: CGImage
+    let revealProgress: Double
+    let isCompleting: Bool
+    let isDark: Bool
+    let reduceMotion: Bool
+
+    func makeUIView(context: Context) -> ProgressivePreviewCurtainUIView {
+        let view = ProgressivePreviewCurtainUIView()
+        view.configure(
+            sharpImage: sharpImage,
+            blurredImage: blurredImage,
+            revealProgress: revealProgress,
+            isCompleting: isCompleting,
+            isDark: isDark,
+            reduceMotion: reduceMotion,
+            animated: false
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: ProgressivePreviewCurtainUIView, context: Context) {
+        uiView.configure(
+            sharpImage: sharpImage,
+            blurredImage: blurredImage,
+            revealProgress: revealProgress,
+            isCompleting: isCompleting,
+            isDark: isDark,
+            reduceMotion: reduceMotion,
+            animated: true
+        )
+    }
+}
+
+private final class ProgressivePreviewCurtainUIView: UIView {
+    private static let curtainFeather: Double = 0.24
+
+    private let sharpImageView: UIImageView = {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        view.clipsToBounds = true
+        return view
+    }()
+
+    private let blurredContainerView: UIView = {
+        let view = UIView()
+        view.clipsToBounds = true
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+
+    private let blurredImageView: UIImageView = {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        view.clipsToBounds = true
+        return view
+    }()
+
+    private let frostTintView: UIView = {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+
+    private let curtainMaskLayer: CAGradientLayer = {
+        let layer = CAGradientLayer()
+        layer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(0.46).cgColor,
+            UIColor.white.cgColor,
+        ]
+        layer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        layer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        layer.locations = [0.0, 0.0, 0.06]
+        return layer
+    }()
+
+    private var lastSharpIdentity: ObjectIdentifier?
+    private var lastRevealProgress: Double = -1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        addSubview(sharpImageView)
+        addSubview(blurredContainerView)
+        blurredContainerView.addSubview(blurredImageView)
+        blurredContainerView.addSubview(frostTintView)
+        blurredContainerView.layer.mask = curtainMaskLayer
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sharpImageView.frame = bounds
+        blurredContainerView.frame = bounds
+        blurredImageView.frame = bounds
+        frostTintView.frame = bounds
+        curtainMaskLayer.frame = blurredContainerView.bounds
+        CATransaction.commit()
+    }
+
+    func configure(
+        sharpImage: CGImage,
+        blurredImage: CGImage,
+        revealProgress: Double,
+        isCompleting: Bool,
+        isDark: Bool,
+        reduceMotion: Bool,
+        animated: Bool
+    ) {
+        frostTintView.backgroundColor = UIColor.white.withAlphaComponent(isDark ? 0.045 : 0.13)
+
+        let sharpID = ObjectIdentifier(sharpImage)
+        if lastSharpIdentity != sharpID {
+            let hadPrevious = lastSharpIdentity != nil
+            lastSharpIdentity = sharpID
+            let nextSharp = UIImage(cgImage: sharpImage)
+            let nextBlurred = UIImage(cgImage: blurredImage)
+
+            if animated && hadPrevious {
+                let duration = reduceMotion ? 0.12 : 0.24
+                let transition = CATransition()
+                transition.type = .fade
+                transition.duration = duration
+                sharpImageView.layer.add(transition, forKey: "previewCrossfade")
+                blurredImageView.layer.add(transition, forKey: "blurredCrossfade")
+            }
+            sharpImageView.image = nextSharp
+            blurredImageView.image = nextBlurred
+        }
+
+        let clampedProgress = min(1.0, max(0.0, revealProgress))
+        guard abs(clampedProgress - lastRevealProgress) > 0.001 else { return }
+        lastRevealProgress = clampedProgress
+
+        let targetLocations = Self.maskLocations(for: clampedProgress)
+        let duration: CFTimeInterval =
+            if !animated || reduceMotion {
+                0
+            } else {
+                isCompleting ? 0.42 : 0.56
+            }
+
+        if duration > 0 {
+            let fromLocations =
+                curtainMaskLayer.presentation()?.locations
+                ?? curtainMaskLayer.locations
+                ?? targetLocations
+            let anim = CABasicAnimation(keyPath: "locations")
+            anim.fromValue = fromLocations
+            anim.toValue = targetLocations
+            anim.duration = duration
+            anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            curtainMaskLayer.removeAnimation(forKey: "curtainLocations")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            curtainMaskLayer.locations = targetLocations
+            CATransaction.commit()
+            curtainMaskLayer.add(anim, forKey: "curtainLocations")
+        } else {
+            curtainMaskLayer.removeAnimation(forKey: "curtainLocations")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            curtainMaskLayer.locations = targetLocations
+            CATransaction.commit()
+        }
+    }
+
+    private static func maskLocations(for revealProgress: Double) -> [NSNumber] {
+        let frontier = -0.18 + revealProgress * 1.44
+        let start = min(1.0, max(0.0, frontier - curtainFeather))
+        let mid = min(1.0, max(start, frontier))
+        let end = min(1.0, max(mid, frontier + curtainFeather))
+        return [
+            NSNumber(value: start),
+            NSNumber(value: mid),
+            NSNumber(value: end),
         ]
     }
 }

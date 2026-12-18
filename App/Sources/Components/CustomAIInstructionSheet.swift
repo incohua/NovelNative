@@ -7,6 +7,7 @@ struct CustomAIInstructionSheet: View {
     let onExecute: (String) -> Void
 
     @State private var instruction = ""
+    @State private var selectedDetent: PresentationDetent = .medium
     @FocusState private var isInputFocused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,6 +63,7 @@ struct CustomAIInstructionSheet: View {
                                 Button("清空", action: onClearRecent)
                                     .font(.caption)
                                     .textCase(nil)
+                                    .contentShape(Rectangle().inset(by: -10))
                             }
                         }
                     }
@@ -81,12 +83,20 @@ struct CustomAIInstructionSheet: View {
                         .disabled(!canExecute)
                 }
             }
-            .onAppear {
+            .task {
+                // 等待半屏弹窗转场稳定后再拉起焦点，避免与键盘动画首帧碰撞挤压输入区。
+                try? await Task.sleep(for: .milliseconds(240))
+                guard !Task.isCancelled else { return }
                 isInputFocused = true
+            }
+            .onChange(of: isInputFocused) { _, focused in
+                if focused {
+                    selectedDetent = .large
+                }
             }
         }
         .presentationSizing(.form)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
         .presentationDragIndicator(.visible)
     }
 

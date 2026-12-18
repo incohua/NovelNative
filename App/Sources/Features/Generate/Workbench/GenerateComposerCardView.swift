@@ -15,6 +15,7 @@ struct GenerateComposerCardView: View {
             promptTriggerRow
             GenerateControlBarView(
                 model: model,
+                enableGenerateShortcut: !model.isPromptEditing,
                 onTriggerMetadataImport: onTriggerMetadataImport,
                 onTriggerImg2Prompt: onTriggerImg2Prompt
             )
@@ -56,8 +57,9 @@ struct GenerateComposerCardView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color(.tertiarySystemFill), in: .capsule)
+                        .contentShape(Rectangle().inset(by: -10))
                 }
-                .buttonStyle(GenerateControlActionButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(AppPressButtonStyle.pill)
                 .accessibilityLabel("编辑负向提示词")
                 .accessibilityIdentifier(AccessibilityID.Generate.negativePromptButton)
             }

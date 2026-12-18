@@ -85,9 +85,11 @@ struct GalleryTagManagerSheet: View {
                                 .labelStyle(.iconOnly)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle().inset(by: -6))
                                 .buttonStyle(.borderless)
                             }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button("删除", systemImage: AppSymbols.delete, role: .destructive) {
                                     withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                                         model.deleteCustomTagGlobally(item.name)

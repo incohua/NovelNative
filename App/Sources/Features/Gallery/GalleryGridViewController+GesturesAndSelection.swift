@@ -99,9 +99,15 @@ extension GalleryGridViewController {
                 pendingAnchorItemID = activePinchAnchorItemID
                 pendingAnchorViewportY = activePinchAnchorViewportY
                 gesture.scale = 1.0
+                resetPinchVisualScale(animated: true)
                 selectionFeedback.selectionChanged()
                 selectionFeedback.prepare()
                 onGridZoomLevelChanged(nextLevel)
+            } else if !UIAccessibility.isReduceMotionEnabled {
+                // 跨档前的实时阻尼缩放反馈，避免双指捏合过程僵死无反馈
+                let clamped = min(max(gesture.scale, 0.72), 1.35)
+                let dampedScale = 1.0 + (clamped - 1.0) * 0.16
+                collectionView.transform = CGAffineTransform(scaleX: dampedScale, y: dampedScale)
             }
 
         case .ended, .cancelled, .failed:
@@ -116,6 +122,24 @@ extension GalleryGridViewController {
         isPinching = false
         activePinchAnchorItemID = nil
         activePinchAnchorViewportY = nil
+        resetPinchVisualScale(animated: true)
+    }
+
+    private func resetPinchVisualScale(animated: Bool) {
+        guard collectionView.transform != .identity else { return }
+        if !animated || UIAccessibility.isReduceMotionEnabled {
+            collectionView.transform = .identity
+            return
+        }
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.collectionView.transform = .identity
+        }
     }
 
     private func captureAnchor(near point: CGPoint) -> (id: UUID, viewportY: CGFloat)? {
@@ -384,9 +408,15 @@ extension GalleryGridViewController {
 
     func reportVisibleDateRange() {
         let range = computeVisibleDateRange()
-        guard !hasReportedVisibleDateRange || range != lastReportedVisibleDateRange else { return }
+        let calendar = Calendar.current
+        let dayRange: ClosedRange<Date>? = range.map {
+            let startDay = calendar.startOfDay(for: $0.lowerBound)
+            let endDay = calendar.startOfDay(for: $0.upperBound)
+            return startDay <= endDay ? startDay...endDay : endDay...startDay
+        }
+        guard !hasReportedVisibleDateRange || dayRange != lastReportedVisibleDayRange else { return }
         hasReportedVisibleDateRange = true
-        lastReportedVisibleDateRange = range
+        lastReportedVisibleDayRange = dayRange
         onVisibleDateRangeChanged(range)
     }
 

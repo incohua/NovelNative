@@ -11,10 +11,12 @@ struct GalleryView: View {
     var onOpenArtworkAction: ((GalleryRecord, GalleryArtworkCreationAction) -> Void)? = nil
     let onSaveStylePreset: (GalleryRecord) -> Void
     var onImg2Prompt: (GalleryRecord) -> Void = { _ in }
+    var onLocalUpscale: (GalleryRecord) -> Void = { _ in }
 
     @State private var activeMetadataRecord: GalleryRecord?
     @State private var activeBatchTagTarget: GalleryTagBatchSheetTarget?
     @State private var pendingAfterMetadataDismiss: (() -> Void)?
+    @State private var deferredModalTask: Task<Void, Never>?
     @State private var isTagManagerPresented = false
     @State private var fullBleedFrame: CGRect = .zero
     @State private var safeViewportFrame: CGRect = .zero
@@ -149,21 +151,47 @@ struct GalleryView: View {
                 model.loadIfNeeded()
             }
         }
+        .onDisappear {
+            deferredModalTask?.cancel()
+            deferredModalTask = nil
+        }
         .sheet(
             item: $activeMetadataRecord,
             onDismiss: {
                 guard let action = pendingAfterMetadataDismiss else { return }
                 pendingAfterMetadataDismiss = nil
-                action()
+                deferredModalTask?.cancel()
+                deferredModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+                    action()
+                    deferredModalTask = nil
+                }
             }
         ) { record in
             let liveRecord = model.record(for: record.id) ?? record
+            let snapshot = model.decodedSnapshot(for: liveRecord)
             GalleryMetadataSheet(
                 record: liveRecord,
-                snapshot: model.decodedSnapshot(for: liveRecord),
+                snapshot: snapshot,
+                recipeAttribution: model.effectiveRecipeAttribution(for: liveRecord, snapshot: snapshot),
                 onApplySameStyle: { selected in
                     pendingAfterMetadataDismiss = {
                         onApplySameStyle(selected)
+                    }
+                    activeMetadataRecord = nil
+                },
+                onReplicateStyle: onOpenArtworkAction.map { handler in
+                    { selected, includeArtistTags in
+                        pendingAfterMetadataDismiss = {
+                            handler(selected, .replicateStyle(includeArtistTags: includeArtistTags))
+                        }
+                        activeMetadataRecord = nil
+                    }
+                },
+                onFilterByRecipe: { recipe in
+                    pendingAfterMetadataDismiss = {
+                        withAnimation(chipAnimation) {
+                            model.selectRecipeFilter(recipe)
+                        }
                     }
                     activeMetadataRecord = nil
                 },
@@ -210,6 +238,7 @@ struct GalleryView: View {
                     lastMutatedItemIDs: model.lastMutatedItemIDs,
                     selectedFilter: model.selectedFilter,
                     selectedCustomTags: model.selectedCustomTags,
+                    selectedRecipeFilter: model.selectedRecipeFilter,
                     sortOrder: model.displayPreferences.sortOrder,
                     gridStyle: model.displayPreferences.gridStyle,
                     gridZoomLevel: model.gridZoomLevel,
@@ -261,6 +290,7 @@ struct GalleryView: View {
                         }
                     },
                     onImg2Prompt: onImg2Prompt,
+                    onLocalUpscale: onLocalUpscale,
                     onDeleteRecord: { id in
                         deleteRecord(id)
                     },
@@ -309,17 +339,30 @@ struct GalleryView: View {
             }
         }
         .safeAreaBar(edge: .bottom) {
-            if model.isSelecting {
-                selectionBatchBar
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .move(edge: .bottom))
+            VStack(spacing: 8) {
+                if let pendingDeletion = model.pendingDeletion {
+                    UndoToastBanner(
+                        message: pendingDeletion.bannerMessage,
+                        undoAccessibilityIdentifier: AccessibilityID.Gallery.undoDeleteButton,
+                        onUndo: undoPendingDeletion,
+                        onDismiss: commitPendingDeletion
                     )
+                }
+
+                if model.isSelecting {
+                    selectionBatchBar
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .move(edge: .bottom))
+                        )
+                }
             }
+            .padding(.bottom, !model.isSelecting && model.pendingDeletion != nil ? 8 : 0)
         }
         .animation(modeTransitionAnimation, value: model.isSelecting)
         .animation(modeTransitionAnimation, value: model.records.isEmpty)
+        .animation(modeTransitionAnimation, value: model.pendingDeletion?.id)
     }
 
     @ViewBuilder
@@ -336,11 +379,15 @@ struct GalleryView: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     ForEach(GalleryFilter.allCases, id: \.self) { filter in
-                        let isSelected = model.selectedFilter == filter && model.selectedCustomTags.isEmpty
+                        let isSelected =
+                            model.selectedFilter == filter
+                            && model.selectedCustomTags.isEmpty
+                            && model.selectedRecipeFilter == nil
                         Button {
                             withAnimation(chipAnimation) {
                                 model.selectedFilter = filter
                                 model.clearCustomTagFilters()
+                                model.clearRecipeFilter()
                             }
                         } label: {
                             Text(filter.title)
@@ -355,6 +402,38 @@ struct GalleryView: View {
                             isSelected ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
                             in: .capsule
                         )
+                    }
+
+                    if let activeRecipe = model.selectedRecipeFilter {
+                        let count = model.recipeCount(for: activeRecipe.id)
+                        Button {
+                            withAnimation(chipAnimation) {
+                                model.clearRecipeFilter()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: AppSymbols.stylePreset)
+                                    .font(.caption.weight(.semibold))
+                                Text(activeRecipe.name)
+                                    .lineLimit(1)
+                                Text(count.formatted())
+                                    .font(.caption2.weight(.medium))
+                                    .monospacedDigit()
+                                    .opacity(0.85)
+                                Image(systemName: AppSymbols.clearCircle)
+                                    .font(.caption)
+                                    .opacity(0.8)
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.tint(Color.accentColor.opacity(0.22)).interactive(), in: .capsule)
+                        .accessibilityLabel("取消配方筛选 \(activeRecipe.name)")
+                        .accessibilityIdentifier(AccessibilityID.Gallery.activeRecipeFilterChip)
                     }
 
                     if model.allCustomTags.isEmpty {
@@ -387,14 +466,16 @@ struct GalleryView: View {
                                         .opacity(isSelected ? 0.85 : 0.65)
                                 }
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(isSelected ? .white : .primary)
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 7)
                                 .contentShape(.capsule)
                             }
                             .buttonStyle(.plain)
                             .glassEffect(
-                                isSelected ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
+                                isSelected
+                                    ? .regular.tint(Color.accentColor.opacity(0.22)).interactive()
+                                    : .regular.interactive(),
                                 in: .capsule
                             )
                         }
@@ -419,36 +500,26 @@ struct GalleryView: View {
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     private var selectionBatchBar: some View {
-        let shareItems = model.shareItemsForSelected()
         let hasSelection = !model.selectedIDs.isEmpty
         return GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
-                Group {
-                    if shareItems.isEmpty {
-                        Image(systemName: AppSymbols.share)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 48, height: 48)
-                    } else {
-                        ShareLink(
-                            items: shareItems,
-                            preview: { _ in SharePreview("NovelNative") },
-                            label: {
-                                Image(systemName: AppSymbols.share)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 48, height: 48)
-                                    .contentShape(.circle)
-                            }
-                        )
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("批量分享")
-                    }
+                Button {
+                    presentBatchShareSheet()
+                } label: {
+                    Image(systemName: AppSymbols.share)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(hasSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                        .frame(width: 48, height: 48)
+                        .contentShape(.circle)
                 }
-                .glassEffect(shareItems.isEmpty ? .regular : .regular.interactive(), in: .circle)
+                .buttonStyle(.plain)
+                .disabled(!hasSelection)
+                .accessibilityLabel("批量分享")
+                .glassEffect(hasSelection ? .regular.interactive() : .regular, in: .circle)
                 .glassEffectID("selection-share-action", in: galleryGlassNamespace)
 
                 HStack(spacing: 0) {
@@ -557,20 +628,66 @@ struct GalleryView: View {
             activeMetadataRecord = nil
         }
         withAnimation(modeTransitionAnimation) {
-            model.deleteRecords(ids: [id])
+            model.deleteRecordsWithUndo(ids: [id])
         }
     }
 
     private func deleteSelectedRecords() {
         batchDeleteFeedbackCount += 1
         withAnimation(modeTransitionAnimation) {
-            Self.performBatchDelete(on: model)
+            Self.performUndoableBatchDelete(on: model)
         }
     }
 
-    /// 执行当前所选作品的批量删除；若当前可见列表已被删空，同步平滑退出多选态。
+    private func undoPendingDeletion() {
+        withAnimation(modeTransitionAnimation) {
+            _ = model.undoPendingDeletion()
+        }
+    }
+
+    private func commitPendingDeletion() {
+        withAnimation(modeTransitionAnimation) {
+            model.commitPendingDeletion()
+        }
+    }
+
+    /// 仅在点击批量分享时按需构造待分享文件列表并呈现原生 `UIActivityViewController`，避免多选拖选期间每帧 O(N) 分配。
+    private func presentBatchShareSheet() {
+        let items = model.shareActivityItemsForSelected()
+        guard !items.isEmpty,
+            let root = ModalPresentationCoordinator.activeRootViewController()
+        else {
+            return
+        }
+        var presenter = root
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        let activityController = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let popover = activityController.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: max(44, presenter.view.bounds.maxY - 88),
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = .down
+        }
+        presenter.present(activityController, animated: true)
+    }
+
+    /// 执行当前所选作品的立即批量删除（供需要同步落盘的测试调用）。
     static func performBatchDelete(on model: GalleryModel) {
         model.deleteSelectedRecords()
+        if model.filteredItems.isEmpty {
+            model.exitSelectionMode()
+        }
+    }
+
+    /// 执行当前所选作品的可撤销批量删除；若当前可见列表已被删空，同步平滑退出多选态。
+    static func performUndoableBatchDelete(on model: GalleryModel) {
+        model.deleteSelectedRecordsWithUndo()
         if model.filteredItems.isEmpty {
             model.exitSelectionMode()
         }

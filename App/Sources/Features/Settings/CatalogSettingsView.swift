@@ -119,7 +119,7 @@ struct CatalogSettingsView: View {
                             Image(systemName: AppSymbols.clearCircle)
                                 .foregroundStyle(.secondary)
                                 .frame(width: 28, height: 28)
-                                .contentShape(.circle)
+                                .contentShape(.circle.inset(by: -8))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("取消下载")
@@ -150,7 +150,9 @@ struct CatalogSettingsView: View {
                         }
                         .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle().inset(by: -4))
+                    .menuOrder(.fixed)
                     .transition(.opacity)
                 }
             }

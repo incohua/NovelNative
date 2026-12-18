@@ -9,10 +9,37 @@ import UIKit
 /// NovelAI V5 即使未开启透明背景也常返回带 `stealth_pngcomp` 隐写（alpha 为 254/255）的 RGBA PNG，
 /// 因此仅当采样像素存在明显透明/半透明区域（alpha < 240）时才判定为透明图像，避免普通成图误显棋盘格。
 nonisolated enum ImageTransparencyDetector {
-    private static let cache = Mutex<[String: Bool]>([:])
+    private struct CacheState {
+        var values: [String: Bool] = [:]
+        var insertionOrder: [String] = []
+    }
+
+    private static let cache = Mutex<CacheState>(CacheState())
     private static let maxCacheEntries = 512
     private static let sampleDimension = 32
     private static let alphaThreshold: UInt8 = 240
+
+    /// 仅读取 O(1) 内存缓存，命中时避免主线程重复采样或异步派发。
+    static func cachedTransparency(for key: String) -> Bool? {
+        cache.withLock { $0.values[key] }
+    }
+
+    /// 供已解码 `UIImage` 生成稳定缓存键。
+    static func cacheKey(for image: UIImage) -> String? {
+        guard let cgImage = image.cgImage else { return nil }
+        return "cg-\(ObjectIdentifier(cgImage).hashValue)-\(cgImage.width)x\(cgImage.height)"
+    }
+
+    /// 后台异步检测已解码 `CGImage` 是否包含真实透明像素（无 alpha 通道时 O(1) 直接返回，避免阻塞主线程）。
+    @concurrent
+    static func detectMeaningfulTransparency(in cgImage: CGImage, cacheKey: String) async -> Bool {
+        if let cached = cachedResult(for: cacheKey) {
+            return cached
+        }
+        let result = hasMeaningfulTransparency(in: cgImage)
+        storeResult(result, for: cacheKey)
+        return result
+    }
 
     /// 检查编码字节（PNG / WebP 等）是否包含真实透明像素，使用指纹缓存避免主线程重复解码。
     static func hasMeaningfulTransparency(in data: Data, cacheKey: String? = nil) -> Bool {
@@ -40,15 +67,23 @@ nonisolated enum ImageTransparencyDetector {
     }
 
     private static func cachedResult(for key: String) -> Bool? {
-        cache.withLock { $0[key] }
+        cache.withLock { $0.values[key] }
     }
 
     private static func storeResult(_ value: Bool, for key: String) {
-        cache.withLock { store in
-            if store.count >= maxCacheEntries {
-                store.removeAll(keepingCapacity: true)
+        cache.withLock { state in
+            if state.values[key] == nil {
+                if state.values.count >= maxCacheEntries {
+                    // 淘汰最旧的一半条目而非一次性清空全部 512 项，消除满载惊群重算
+                    let evictCount = min(state.insertionOrder.count, maxCacheEntries / 2)
+                    for evictedKey in state.insertionOrder.prefix(evictCount) {
+                        state.values.removeValue(forKey: evictedKey)
+                    }
+                    state.insertionOrder.removeFirst(evictCount)
+                }
+                state.insertionOrder.append(key)
             }
-            store[key] = value
+            state.values[key] = value
         }
     }
 

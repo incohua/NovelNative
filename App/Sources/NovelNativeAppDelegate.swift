@@ -10,7 +10,6 @@ final class NovelNativeAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        MetricKitDiagnosticsCollector.shared.start()
         return true
     }
 

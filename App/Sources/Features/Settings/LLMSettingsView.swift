@@ -82,7 +82,7 @@ struct LLMSettingsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
-                    .contentShape(.rect)
+                    .contentShape(Rectangle().inset(by: -6))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("编辑 \(profile.name)")

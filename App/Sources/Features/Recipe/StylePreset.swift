@@ -13,6 +13,7 @@ nonisolated struct StylePreset: Identifiable, Codable, Equatable, Sendable {
     var createdAt: Date
     var vibeAttachments: [StylePresetVibeAttachment]
     var isFavorite: Bool
+    var isArchived: Bool
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -24,6 +25,7 @@ nonisolated struct StylePreset: Identifiable, Codable, Equatable, Sendable {
         case createdAt
         case vibeAttachments
         case isFavorite
+        case isArchived
     }
 
     init(
@@ -35,7 +37,8 @@ nonisolated struct StylePreset: Identifiable, Codable, Equatable, Sendable {
         thumbnailFileName: String? = nil,
         createdAt: Date = .now,
         vibeAttachments: [StylePresetVibeAttachment] = [],
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        isArchived: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -46,6 +49,7 @@ nonisolated struct StylePreset: Identifiable, Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.vibeAttachments = vibeAttachments
         self.isFavorite = isFavorite
+        self.isArchived = isArchived
     }
 
     init(from decoder: any Decoder) throws {
@@ -60,6 +64,7 @@ nonisolated struct StylePreset: Identifiable, Codable, Equatable, Sendable {
         vibeAttachments =
             try container.decodeIfPresent([StylePresetVibeAttachment].self, forKey: .vibeAttachments) ?? []
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
 
     var hasPositivePrompt: Bool {

@@ -10,8 +10,8 @@ struct QuotaRingView: View {
 
         var diameter: CGFloat {
             switch self {
-            case .compact: 26
-            case .large: 54
+            case .compact: 28
+            case .large: 58
             }
         }
 
@@ -28,14 +28,14 @@ struct QuotaRingView: View {
     let style: Style
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var scaledLargeDiameter: CGFloat = 54
+    @ScaledMetric(relativeTo: .body) private var scaledLargeDiameter: CGFloat = 58
 
     private var resolvedDiameter: CGFloat {
         switch style {
         case .compact:
             style.diameter
         case .large:
-            min(max(scaledLargeDiameter, 54), 72)
+            min(max(scaledLargeDiameter, 58), 76)
         }
     }
 
@@ -62,15 +62,14 @@ struct QuotaRingView: View {
             Circle()
                 .stroke(Color(.tertiarySystemFill), lineWidth: style.strokeWidth)
 
-            if progressFraction > 0 {
-                Circle()
-                    .trim(from: 0, to: progressFraction)
-                    .stroke(
-                        ringColor,
-                        style: StrokeStyle(lineWidth: style.strokeWidth, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-            }
+            Circle()
+                .trim(from: 0, to: progressFraction)
+                .stroke(
+                    ringColor,
+                    style: StrokeStyle(lineWidth: style.strokeWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .opacity(progressFraction > 0 ? 1 : 0)
 
             centerLabel
         }
@@ -90,10 +89,10 @@ struct QuotaRingView: View {
         switch style {
         case .compact:
             Text("\(signedPercent)")
-                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                .font(.system(size: 11, weight: .bold).monospacedDigit())
                 .foregroundStyle(primaryNumberColor)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.75)
                 .padding(.horizontal, 2)
                 .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
                 .animation(
@@ -104,10 +103,10 @@ struct QuotaRingView: View {
             let innerDiameter = resolvedDiameter - style.strokeWidth * 2
             VStack(spacing: 0) {
                 Text("\(signedPercent)%")
-                    .font(.system(size: resolvedDiameter * 0.225, weight: .bold).monospacedDigit())
+                    .font(.system(size: max(12, resolvedDiameter * 0.225), weight: .bold).monospacedDigit())
                     .foregroundStyle(primaryNumberColor)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.7)
                     .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
                     .animation(
                         AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.2),
@@ -115,9 +114,10 @@ struct QuotaRingView: View {
                     )
 
                 Text("V5")
-                    .font(.system(size: resolvedDiameter * 0.16, weight: .semibold))
+                    .font(.system(size: max(11, resolvedDiameter * 0.18), weight: .semibold))
                     .foregroundStyle(Color(.secondaryLabel))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: innerDiameter - 4)
         }

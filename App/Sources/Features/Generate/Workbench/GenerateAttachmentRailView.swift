@@ -7,6 +7,7 @@ struct GenerateAttachmentRailView: View {
     @Bindable var model: GenerateModel
     var horizontalPadding: CGFloat = 16
     var onOpenStylePresets: (() -> Void)? = nil
+    var onOpenParameters: (() -> Void)? = nil
     var onOpenSeedEditor: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var seedCopyFeedbackCount = 0
@@ -24,6 +25,7 @@ struct GenerateAttachmentRailView: View {
     private var chipLayoutSignature: ChipLayoutSignature {
         ChipLayoutSignature(
             stylePresetID: model.activeStylePreset?.id,
+            comparisonStylePresetID: model.comparisonStylePreset?.id,
             stylePresetVibeCount: model.activeStylePreset?.vibeCount ?? 0,
             seedMode: model.seedMode,
             hasReferenceImages: model.hasActiveReferenceImages,
@@ -53,7 +55,33 @@ struct GenerateAttachmentRailView: View {
         ScrollView(.horizontal) {
             GlassEffectContainer(spacing: 7) {
                 HStack(spacing: 7) {
-                    if let preset = model.activeStylePreset {
+                    if let presetA = model.activeStylePreset, let presetB = model.comparisonStylePreset {
+                        attachmentChip(
+                            title: "\(presetA.name) vs \(presetB.name)",
+                            thumbnailFileName: nil,
+                            thumbnailImageFiles: nil,
+                            thumbnailData: nil,
+                            leadingSymbol: AppSymbols.compare,
+                            removeAccessibilityLabel: "关闭双配方对比",
+                            onTap: openStyleComparison,
+                            onRemove: { model.clearStyleComparison(clearAll: true) }
+                        )
+                        .contextMenu {
+                            Button("调整对比配方…", systemImage: AppSymbols.compare, action: openStyleComparison)
+                            Button("互换 A / B", systemImage: AppSymbols.swapDimensions) {
+                                withAnimation(chipAnimation) {
+                                    model.swapStyleComparisonRecipes()
+                                }
+                            }
+                            Button("退出对比（保留 A）", systemImage: AppSymbols.stylePreset) {
+                                withAnimation(chipAnimation) {
+                                    model.clearStyleComparison(clearAll: false)
+                                }
+                            }
+                        }
+                        .id(AttachmentChipID.stylePreset)
+                        .transition(chipTransition)
+                    } else if let preset = model.activeStylePreset {
                         let cover = stylePresetCover(for: preset)
                         attachmentChip(
                             title: stylePresetChipTitle(for: preset),
@@ -217,7 +245,7 @@ struct GenerateAttachmentRailView: View {
                 }
             }
             .menuOrder(.fixed)
-            .frame(height: 32)
+            .frame(height: 36)
             .contentShape(.rect)
             .accessibilityLabel(seedChipTitle)
 
@@ -229,15 +257,15 @@ struct GenerateAttachmentRailView: View {
                 Image(systemName: AppSymbols.close)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(.rect)
+                    .frame(width: 32, height: 36)
+                    .contentShape(.rect.inset(by: -6))
             }
-            .buttonStyle(AttachmentChipButtonStyle(reduceMotion: reduceMotion))
+            .buttonStyle(AppPressButtonStyle.opacityOnly)
             .accessibilityLabel("恢复随机种子")
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 6)
-        .frame(height: 32)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: 36)
         .glassEffect(.regular.interactive(), in: .capsule)
         .geometryGroup()
     }
@@ -301,10 +329,10 @@ struct GenerateAttachmentRailView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
-                .frame(height: 32)
+                .frame(height: 36)
                 .contentShape(.rect)
             }
-            .buttonStyle(AttachmentChipButtonStyle(reduceMotion: reduceMotion))
+            .buttonStyle(AppPressButtonStyle.opacityOnly)
 
             Button {
                 withAnimation(chipAnimation) {
@@ -314,15 +342,15 @@ struct GenerateAttachmentRailView: View {
                 Image(systemName: AppSymbols.close)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(.rect)
+                    .frame(width: 32, height: 36)
+                    .contentShape(.rect.inset(by: -6))
             }
-            .buttonStyle(AttachmentChipButtonStyle(reduceMotion: reduceMotion))
+            .buttonStyle(AppPressButtonStyle.opacityOnly)
             .accessibilityLabel(removeAccessibilityLabel)
         }
-        .padding(.leading, hasThumbnail ? 5 : 11)
-        .padding(.trailing, 6)
-        .frame(height: 32)
+        .padding(.leading, hasThumbnail ? 6 : 12)
+        .padding(.trailing, 4)
+        .frame(height: 36)
         .glassEffect(.regular.interactive(), in: .capsule)
         .geometryGroup()
     }
@@ -332,6 +360,14 @@ struct GenerateAttachmentRailView: View {
             onOpenStylePresets()
         } else {
             model.activeSheet = .stylePresets
+        }
+    }
+
+    private func openStyleComparison() {
+        if let onOpenStylePresets {
+            onOpenStylePresets()
+        } else {
+            model.activeSheet = .styleComparison
         }
     }
 
@@ -374,7 +410,11 @@ struct GenerateAttachmentRailView: View {
     }
 
     private func openParametersSheet() {
-        model.activeSheet = .parameters
+        if let onOpenParameters {
+            onOpenParameters()
+        } else {
+            model.activeSheet = .parameters
+        }
     }
 
     private func disableTransparentBackground() {
@@ -393,6 +433,7 @@ private enum AttachmentChipID: Hashable {
 
 private struct ChipLayoutSignature: Equatable {
     let stylePresetID: UUID?
+    let comparisonStylePresetID: UUID?
     let stylePresetVibeCount: Int
     let seedMode: SeedMode
     let hasReferenceImages: Bool
@@ -400,20 +441,6 @@ private struct ChipLayoutSignature: Equatable {
     let hasImg2Img: Bool
     let characterCount: Int
     let hasTransparentBackground: Bool
-}
-
-private struct AttachmentChipButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.94 : 1.0))
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
-    }
 }
 
 #if DEBUG

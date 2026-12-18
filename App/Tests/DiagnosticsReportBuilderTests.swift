@@ -165,4 +165,54 @@ struct DiagnosticsReportBuilderTests {
         let collector = MetricKitDiagnosticsCollector(storageFileURL: fileURL)
         #expect(collector.recentSummaries() == [expected])
     }
+
+    @Test("MetricKitDiagnosticsCollector 滚动保留最多 5 份本地诊断摘要并由 DiagnosticsReportBuilder 安全汇总计数")
+    func metricKitCollectorRetainsLatestFiveAndIntegratesWithReport() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "local-diagnostics-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fileURL = tempDir.appending(path: "metrickit_summaries.json")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let collector = MetricKitDiagnosticsCollector(storageFileURL: fileURL)
+        let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+        for index in 0..<7 {
+            let summary = MetricKitDiagnosticSummary(
+                timestamp: baseDate.addingTimeInterval(Double(index * 60)),
+                appVersion: "0.2.0 (2)",
+                crashCount: index.isMultiple(of: 2) ? 1 : 0,
+                hangCount: index.isMultiple(of: 2) ? 0 : 2,
+                cpuExceptionCount: 0,
+                diskWriteExceptionCount: 0,
+                callStackSummary: "frame\(index)"
+            )
+            collector.recordSummaries([summary])
+        }
+
+        // 验证跨实例重启懒加载同样精确只保留最近 5 份
+        let reloaded = MetricKitDiagnosticsCollector(storageFileURL: fileURL)
+        let retained = reloaded.recentSummaries()
+        #expect(retained.count == 5)
+        // 仅保留最近 5 份（index 2, 3, 4, 5, 6）：crashCount = 1+0+1+0+1 = 3, hangCount = 0+2+0+2+0 = 4
+        let counts = reloaded.storedReportCounts()
+        #expect(counts.summaryCount == 5)
+        #expect(counts.crashCount == 3)
+        #expect(counts.hangCount == 4)
+
+        let environment = FeedbackURLBuilder.Environment(
+            appVersion: "0.2.0 (2)",
+            iosVersion: "26.2",
+            deviceIdentifier: "iPhone17,1",
+            channel: .githubReleaseIPA,
+            endpointType: .customNovelAI
+        )
+        let report = DiagnosticsReportBuilder.buildReport(
+            environment: environment,
+            metricSummaries: retained,
+            logLines: [],
+            reportCounts: counts,
+            localeIdentifier: "zh_CN",
+            generatedAt: baseDate.addingTimeInterval(600)
+        )
+        #expect(report.contains("Local Captured Reports: summaries=5 crashes=3 hangs=4"))
+    }
 }

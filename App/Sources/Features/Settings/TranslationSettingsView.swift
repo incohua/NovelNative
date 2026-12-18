@@ -62,7 +62,7 @@ struct TranslationSettingsView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 32, height: 32)
                             .background(Color(.tertiarySystemFill), in: .circle)
-                            .contentShape(.circle)
+                            .contentShape(.circle.inset(by: -6))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("粘贴百度密钥")
@@ -264,6 +264,7 @@ private struct TranslationEngineSelectionView: View {
                 .transition(.opacity)
             }
         }
+        .settingsRegularContentWidth()
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.selectionMode)
         .navigationTitle("引擎选择")
         .navigationBarTitleDisplayMode(.inline)

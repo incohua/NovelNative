@@ -13,6 +13,8 @@ struct GalleryItem: Identifiable, Hashable, Sendable {
     let negativePrompt: String
     let isFavorite: Bool
     let customTags: [String]
+    let stylePresetID: UUID?
+    let stylePresetName: String?
 
     init(record: GalleryRecord) {
         self.id = record.id
@@ -26,5 +28,7 @@ struct GalleryItem: Identifiable, Hashable, Sendable {
         self.negativePrompt = record.negativePrompt
         self.isFavorite = record.isFavorite
         self.customTags = record.customTags
+        self.stylePresetID = record.stylePresetID
+        self.stylePresetName = record.stylePresetName
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import NovelCore
 import SwiftData
+import Synchronization
 
 /// App 用到的全部外部服务。只在组合根（`AppModel`）里使用，不放进 SwiftUI Environment。
 struct AppDependencies: Sendable {
@@ -20,6 +21,8 @@ struct AppDependencies: Sendable {
     var llmService: any LLMService
     var translationSettings: any TranslationSettingsStore
     var translationCoordinator: PromptTranslationCoordinator
+    var localUpscalerModels: any LocalUpscalerModelManaging
+    var localUpscalerEngine: any LocalUpscalerExecuting
     var modelContainer: ModelContainer
 
     static func makeModelContainer(inMemory: Bool) -> ModelContainer {
@@ -45,14 +48,10 @@ struct AppDependencies: Sendable {
     }
 
     static func makeLiveTagCatalog() -> any TagCatalogQuerying {
-        if let dbURL = Bundle.main.url(forResource: "danbooru_tags", withExtension: "sqlite") {
-            do {
-                return try GRDBTagCatalogRepository(databaseURL: dbURL)
-            } catch {
-                Log.storage.error("加载内置 Danbooru 词库失败，回退至样例词库: \(String(describing: error))")
-            }
+        let dbURL = Bundle.main.url(forResource: "danbooru_tags", withExtension: "sqlite")
+        return LazyTagCatalogRepository(databaseURL: dbURL) {
+            InMemoryTagCatalogRepository.previewSample()
         }
-        return InMemoryTagCatalogRepository.previewSample()
     }
 
     static func live() -> AppDependencies {
@@ -64,11 +63,19 @@ struct AppDependencies: Sendable {
         let zhDictionaryBox = HotSwappableSQLiteRepository<GRDBZhDictionaryRepository> { url in
             try GRDBZhDictionaryRepository(databaseURL: url)
         }
+        let mergedCacheInvalidator = Mutex<(@Sendable () -> Void)?>(nil)
+        let invalidateMergedCache: @Sendable () -> Void = {
+            mergedCacheInvalidator.withLock { $0 }?()
+        }
         let fullCatalogPack = SQLiteDataPackManager(
             manifest: .fullTagCatalog,
             http: http,
             onBeforeReplaceOrRemove: {
                 await fullCatalogBox.invalidate()
+                invalidateMergedCache()
+            },
+            onDidChangeDatabase: { _ in
+                invalidateMergedCache()
             }
         )
         let zhDictionaryPack = SQLiteDataPackManager(
@@ -76,6 +83,10 @@ struct AppDependencies: Sendable {
             http: http,
             onBeforeReplaceOrRemove: {
                 await zhDictionaryBox.invalidate()
+                invalidateMergedCache()
+            },
+            onDidChangeDatabase: { _ in
+                invalidateMergedCache()
             }
         )
         let compositeCatalog = CompositeTagCatalogRepository(
@@ -87,6 +98,7 @@ struct AppDependencies: Sendable {
                 await zhDictionaryBox.repository(from: zhDictionaryPack)
             }
         )
+        mergedCacheInvalidator.withLock { $0 = { compositeCatalog.invalidateCache() } }
 
         let credentials = KeychainCredentialStore()
         let llmProfiles = UserDefaultsLLMProfileStore()
@@ -113,6 +125,25 @@ struct AppDependencies: Sendable {
             ]
         )
 
+        let compiledUpscalerDir = URL.applicationSupportDirectory.appending(
+            path: "NovelNative/UpscaleModels/compiled",
+            directoryHint: .isDirectory
+        )
+        let localUpscalerModels = LocalUpscalerModelStore(
+            http: http,
+            onModelRemovedOrReplaced: { id in
+                let compiledURL = compiledUpscalerDir.appending(
+                    path: "\(id.rawValue).mlmodelc",
+                    directoryHint: .isDirectory
+                )
+                try? FileManager.default.removeItem(at: compiledURL)
+            }
+        )
+        let localUpscalerEngine = LocalUpscalerEngine(
+            modelStore: localUpscalerModels,
+            compiledDirectoryURL: compiledUpscalerDir
+        )
+
         return AppDependencies(
             isLive: true,
             credentials: credentials,
@@ -135,6 +166,8 @@ struct AppDependencies: Sendable {
             llmService: llmService,
             translationSettings: translationSettings,
             translationCoordinator: translationCoordinator,
+            localUpscalerModels: localUpscalerModels,
+            localUpscalerEngine: localUpscalerEngine,
             modelContainer: makeModelContainer(inMemory: false)
         )
     }
@@ -172,6 +205,8 @@ struct AppDependencies: Sendable {
             llmService: any LLMService = OpenAILLMClient(),
             translationSettings: any TranslationSettingsStore = InMemoryTranslationSettingsStore(),
             translationCoordinator: PromptTranslationCoordinator? = nil,
+            localUpscalerModels: any LocalUpscalerModelManaging = InMemoryLocalUpscalerModelStore(),
+            localUpscalerEngine: any LocalUpscalerExecuting = PreviewLocalUpscalerEngine(),
             modelContainer: ModelContainer = makeModelContainer(inMemory: true)
         ) -> AppDependencies {
             let resolvedCoordinator =
@@ -197,6 +232,8 @@ struct AppDependencies: Sendable {
                 llmService: llmService,
                 translationSettings: translationSettings,
                 translationCoordinator: resolvedCoordinator,
+                localUpscalerModels: localUpscalerModels,
+                localUpscalerEngine: localUpscalerEngine,
                 modelContainer: modelContainer
             )
         }

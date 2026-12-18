@@ -66,6 +66,16 @@
         }
       }
     },
+    "%@ 个标签": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Tags"
+          }
+        }
+      }
+    },
     "%@ 位": {
       "localizations": {
         "en": {
@@ -92,6 +102,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ Style Refs"
+          }
+        }
+      }
+    },
+    "%@ 步": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ steps"
           }
         }
       }
@@ -342,6 +362,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "9:16 Wallpaper"
+          }
+        }
+      }
+    },
+    "A/B 对比": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A/B Compare"
           }
         }
       }
@@ -946,6 +976,16 @@
         }
       }
     },
+    "「%@」生成失败：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%1$@\" failed: %2$@"
+          }
+        }
+      }
+    },
     "一键套用": {
       "localizations": {
         "en": {
@@ -966,12 +1006,32 @@
         }
       }
     },
+    "上一张": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Image"
+          }
+        }
+      }
+    },
     "上下文": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Context"
+          }
+        }
+      }
+    },
+    "上移": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Up"
           }
         }
       }
@@ -1016,6 +1076,26 @@
         }
       }
     },
+    "下一张": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Image"
+          }
+        }
+      }
+    },
+    "下移": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Down"
+          }
+        }
+      }
+    },
     "下移角色": {
       "localizations": {
         "en": {
@@ -1032,6 +1112,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Download"
+          }
+        }
+      }
+    },
+    "下载 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading %@"
           }
         }
       }
@@ -1096,6 +1186,16 @@
         }
       }
     },
+    "下载并放大": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download & Upscale"
+          }
+        }
+      }
+    },
     "不可用": {
       "localizations": {
         "en": {
@@ -1112,6 +1212,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Unsupported file format. Please choose a recipe card or .naiv4vibe file."
+          }
+        }
+      }
+    },
+    "中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Medium"
           }
         }
       }
@@ -1156,6 +1266,16 @@
         }
       }
     },
+    "互换 A / B": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swap A / B"
+          }
+        }
+      }
+    },
     "交换宽高": {
       "localizations": {
         "en": {
@@ -1182,6 +1302,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Assembled locally on demand only when you export a report, combining redacted crash summaries and recent logs without API tokens, private URLs, or prompt text, and never uploaded automatically."
+          }
+        }
+      }
+    },
+    "仅套用配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Recipe Only"
           }
         }
       }
@@ -1376,6 +1506,16 @@
         }
       }
     },
+    "保存合成对比图": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Comparison Image"
+          }
+        }
+      }
+    },
     "保存图库记录失败": {
       "localizations": {
         "en": {
@@ -1402,6 +1542,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Failed to save. Please try again."
+          }
+        }
+      }
+    },
+    "保存模型文件失败，请检查可用存储空间": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save model files. Check available storage."
           }
         }
       }
@@ -1476,6 +1626,16 @@
         }
       }
     },
+    "保存高清图像失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save upscaled image."
+          }
+        }
+      }
+    },
     "保持原服装": {
       "localizations": {
         "en": {
@@ -1536,6 +1696,26 @@
         }
       }
     },
+    "停止": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        }
+      }
+    },
+    "停止当前": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Current"
+          }
+        }
+      }
+    },
     "停止生成": {
       "localizations": {
         "en": {
@@ -1576,6 +1756,16 @@
         }
       }
     },
+    "全能精细 4x": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All-Round Quality 4x"
+          }
+        }
+      }
+    },
     "全选": {
       "localizations": {
         "en": {
@@ -1592,6 +1782,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "All"
+          }
+        }
+      }
+    },
+    "全部停止": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop All"
           }
         }
       }
@@ -1636,6 +1836,16 @@
         }
       }
     },
+    "关": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        }
+      }
+    },
     "关于": {
       "localizations": {
         "en": {
@@ -1662,6 +1872,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Close"
+          }
+        }
+      }
+    },
+    "关闭双配方对比": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Recipe Comparison"
+          }
+        }
+      }
+    },
+    "关闭撤销提示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss Undo Banner"
           }
         }
       }
@@ -1756,12 +1986,62 @@
         }
       }
     },
+    "写实精细 4x": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo Quality 4x"
+          }
+        }
+      }
+    },
+    "写实风景 · 极速": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo & Scenery · Fast"
+          }
+        }
+      }
+    },
+    "写实风景 · 精细": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo & Scenery · Quality"
+          }
+        }
+      }
+    },
+    "准备模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing Model"
+          }
+        }
+      }
+    },
     "减少外扩": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Decrease Expansion"
+          }
+        }
+      }
+    },
+    "减弱当前词权重": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decrease weight of current tag"
           }
         }
       }
@@ -1812,6 +2092,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Share"
+          }
+        }
+      }
+    },
+    "分享合成对比图": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Comparison Image"
           }
         }
       }
@@ -1996,6 +2286,26 @@
         }
       }
     },
+    "删除模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Model"
+          }
+        }
+      }
+    },
+    "删除模型失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to delete model."
+          }
+        }
+      }
+    },
     "删除角色": {
       "localizations": {
         "en": {
@@ -2096,6 +2406,16 @@
         }
       }
     },
+    "前往配置": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure"
+          }
+        }
+      }
+    },
     "前往配置 AI 模型": {
       "localizations": {
         "en": {
@@ -2146,6 +2466,56 @@
         }
       }
     },
+    "加入队列继续生成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue Another Generation"
+          }
+        }
+      }
+    },
+    "动漫 · 极速": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anime · Fast"
+          }
+        }
+      }
+    },
+    "动漫 · 精细": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anime · Quality"
+          }
+        }
+      }
+    },
+    "动漫极速 2x": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anime Fast 2x"
+          }
+        }
+      }
+    },
+    "动漫精细 2x": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anime Quality 2x"
+          }
+        }
+      }
+    },
     "区域遮罩": {
       "localizations": {
         "en": {
@@ -2162,6 +2532,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Protocol"
+          }
+        }
+      }
+    },
+    "单配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single Recipe"
           }
         }
       }
@@ -2206,6 +2586,16 @@
         }
       }
     },
+    "去噪中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denoising"
+          }
+        }
+      }
+    },
     "去杂物": {
       "localizations": {
         "en": {
@@ -2232,6 +2622,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Deblur"
+          }
+        }
+      }
+    },
+    "去生成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate"
           }
         }
       }
@@ -2266,6 +2666,16 @@
         }
       }
     },
+    "参数预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parameter Presets"
+          }
+        }
+      }
+    },
     "参考图": {
       "localizations": {
         "en": {
@@ -2286,12 +2696,32 @@
         }
       }
     },
+    "参考图复刻画风": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replicate Style as Reference"
+          }
+        }
+      }
+    },
     "参考图设置…": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Reference Images…"
+          }
+        }
+      }
+    },
+    "参考复刻时附带画师词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include Artist Tags When Replicating"
           }
         }
       }
@@ -2312,6 +2742,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reference Type"
+          }
+        }
+      }
+    },
+    "双配方对比": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A/B Compare"
+          }
+        }
+      }
+    },
+    "双配方对比…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare Two Recipes…"
+          }
+        }
+      }
+    },
+    "双配方对比，%@ 对比 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recipe Comparison, %1$@ vs %2$@"
+          }
+        }
+      }
+    },
+    "反推模板": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt Template"
           }
         }
       }
@@ -2416,6 +2886,26 @@
         }
       }
     },
+    "取消归档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unarchive"
+          }
+        }
+      }
+    },
+    "取消排队": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from Queue"
+          }
+        }
+      }
+    },
     "取消收藏": {
       "localizations": {
         "en": {
@@ -2432,6 +2922,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Unfavorite Selected"
+          }
+        }
+      }
+    },
+    "取消配方筛选 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Recipe Filter %@"
           }
         }
       }
@@ -2472,6 +2972,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Right"
+          }
+        }
+      }
+    },
+    "合成对比图失败，请稍后重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to create comparison image. Please try again."
           }
         }
       }
@@ -2696,6 +3206,16 @@
         }
       }
     },
+    "填入当前工作台参数": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill from Workbench"
+          }
+        }
+      }
+    },
     "填入正向": {
       "localizations": {
         "en": {
@@ -2732,6 +3252,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enhance Strength"
+          }
+        }
+      }
+    },
+    "增强当前词权重": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Increase weight of current tag"
           }
         }
       }
@@ -2816,6 +3346,16 @@
         }
       }
     },
+    "复刻画风时附带画师词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include Artist Tags When Replicating"
+          }
+        }
+      }
+    },
     "多角色": {
       "localizations": {
         "en": {
@@ -2866,6 +3406,16 @@
         }
       }
     },
+    "套用预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Preset"
+          }
+        }
+      }
+    },
     "好": {
       "localizations": {
         "en": {
@@ -2886,6 +3436,26 @@
         }
       }
     },
+    "存为参数预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Parameter Preset"
+          }
+        }
+      }
+    },
+    "存为新预设…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as New Preset…"
+          }
+        }
+      }
+    },
     "存为配方": {
       "localizations": {
         "en": {
@@ -2902,6 +3472,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Save as Recipe…"
+          }
+        }
+      }
+    },
+    "存为预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Preset"
           }
         }
       }
@@ -3026,6 +3606,16 @@
         }
       }
     },
+    "对比方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparison Mode"
+          }
+        }
+      }
+    },
     "导入 Vibe 文件": {
       "localizations": {
         "en": {
@@ -3076,6 +3666,16 @@
         }
       }
     },
+    "导出中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting"
+          }
+        }
+      }
+    },
     "导出参考包": {
       "localizations": {
         "en": {
@@ -3102,6 +3702,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Export Sanitized Diagnostics"
+          }
+        }
+      }
+    },
+    "导出配方分享卡失败，请稍后重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to export recipe card. Please try again."
+          }
+        }
+      }
+    },
+    "将删除全部已下载的本地放大与去噪模型，后续使用时可随时重新下载。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes all downloaded local upscale and denoise models. You can redownload them anytime."
           }
         }
       }
@@ -3226,6 +3846,56 @@
         }
       }
     },
+    "已删除 %@ 个配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted %@ recipes"
+          }
+        }
+      }
+    },
+    "已删除 %@ 张作品": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted %@ artworks"
+          }
+        }
+      }
+    },
+    "已删除 1 张作品": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted 1 artwork"
+          }
+        }
+      }
+    },
+    "已删除「%@」": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted \"%@\""
+          }
+        }
+      }
+    },
+    "已占用空间": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage Used"
+          }
+        }
+      }
+    },
     "已取消": {
       "localizations": {
         "en": {
@@ -3246,6 +3916,16 @@
         }
       }
     },
+    "已取消放大": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upscaling cancelled"
+          }
+        }
+      }
+    },
     "已复制": {
       "localizations": {
         "en": {
@@ -3262,6 +3942,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ready"
+          }
+        }
+      }
+    },
+    "已归档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived"
           }
         }
       }
@@ -3346,12 +4036,32 @@
         }
       }
     },
+    "平台默认增强": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Platform Defaults"
+          }
+        }
+      }
+    },
     "平静": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Neutral"
+          }
+        }
+      }
+    },
+    "并排": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Side by Side"
           }
         }
       }
@@ -3546,12 +4256,42 @@
         }
       }
     },
+    "强": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strong"
+          }
+        }
+      }
+    },
     "强度 %@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Strength %@"
+          }
+        }
+      }
+    },
+    "归档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive"
+          }
+        }
+      }
+    },
+    "当前已匹配": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Currently Matched"
           }
         }
       }
@@ -3572,6 +4312,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Current engine unavailable"
+          }
+        }
+      }
+    },
+    "当前无生成任务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Active Generations"
           }
         }
       }
@@ -3746,6 +4496,16 @@
         }
       }
     },
+    "微调提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refine prompt"
+          }
+        }
+      }
+    },
     "微调提示词（可选）": {
       "localizations": {
         "en": {
@@ -3802,6 +4562,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Selected file is empty"
+          }
+        }
+      }
+    },
+    "所选模型尚未下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected model is not downloaded yet."
           }
         }
       }
@@ -3946,6 +4716,16 @@
         }
       }
     },
+    "按需下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On Demand"
+          }
+        }
+      }
+    },
     "换一个种子": {
       "localizations": {
         "en": {
@@ -3956,12 +4736,32 @@
         }
       }
     },
+    "排序": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reorder"
+          }
+        }
+      }
+    },
     "排序方式": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Sort By"
+          }
+        }
+      }
+    },
+    "排队中 (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued (%@)"
           }
         }
       }
@@ -4006,12 +4806,42 @@
         }
       }
     },
+    "提供 2x-AnimeSharpV4-Fast (RCAN) 与 4x-UltraSharpV2-Lite (RealPLKSR) 按需离线精细超分权重。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provides on-demand offline high-quality super-resolution weights for 2x-AnimeSharpV4-Fast (RCAN) and 4x-UltraSharpV2-Lite (RealPLKSR)."
+          }
+        }
+      }
+    },
+    "提供 2x-HFA2k-SPAN、4x-NomosUni-SPAN 与 4x-NomosWebPhoto-RealPLKSR 按需离线超分权重。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provides on-demand offline super-resolution weights for 2x-HFA2k-SPAN, 4x-NomosUni-SPAN, and 4x-NomosWebPhoto-RealPLKSR."
+          }
+        }
+      }
+    },
     "提供 Danbooru 标签中英对照翻译词典数据包，用于中文搜索与释义展示。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Chinese-English Danbooru tag translation dictionary pack for Chinese search and localized definitions."
+          }
+        }
+      }
+    },
+    "提供可调节强度的 1x-FBCNN 去噪与去压缩伪影前置模型权重。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provides adjustable-strength 1x-FBCNN denoising and compression artifact removal model weights."
           }
         }
       }
@@ -4186,12 +5016,32 @@
         }
       }
     },
+    "放大中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upscaling"
+          }
+        }
+      }
+    },
     "放大倍率": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Upscale Factor"
+          }
+        }
+      }
+    },
+    "放大模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upscale Models"
           }
         }
       }
@@ -4316,6 +5166,26 @@
         }
       }
     },
+    "新增 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@"
+          }
+        }
+      }
+    },
+    "新建参数预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Parameter Preset"
+          }
+        }
+      }
+    },
     "新建并打上 #%@": {
       "localizations": {
         "en": {
@@ -4352,6 +5222,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "New Recipe"
+          }
+        }
+      }
+    },
+    "新建预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Preset"
+          }
+        }
+      }
+    },
+    "新建预设…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Preset…"
           }
         }
       }
@@ -4442,6 +5332,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Unable to read original artwork"
+          }
+        }
+      }
+    },
+    "无法读取原图数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read source image data."
           }
         }
       }
@@ -4576,6 +5476,36 @@
         }
       }
     },
+    "暂无参数预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Parameter Presets"
+          }
+        }
+      }
+    },
+    "暂无可用配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Available Recipes"
+          }
+        }
+      }
+    },
+    "暂无归档配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Archived Recipes"
+          }
+        }
+      }
+    },
     "暂无配方": {
       "localizations": {
         "en": {
@@ -4612,6 +5542,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "More Actions"
+          }
+        }
+      }
+    },
+    "更多角色操作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Character Actions"
           }
         }
       }
@@ -4766,6 +5706,16 @@
         }
       }
     },
+    "未填写正向提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No positive prompt"
+          }
+        }
+      }
+    },
     "未开启相册写入权限，请在系统设置中允许访问相册": {
       "localizations": {
         "en": {
@@ -4786,6 +5736,16 @@
         }
       }
     },
+    "未选择": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Selected"
+          }
+        }
+      }
+    },
     "未配置": {
       "localizations": {
         "en": {
@@ -4802,6 +5762,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "No AI Model Configured"
+          }
+        }
+      }
+    },
+    "未配置视觉模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vision Model Not Configured"
+          }
+        }
+      }
+    },
+    "本地放大": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Upscale"
+          }
+        }
+      }
+    },
+    "本地放大…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Upscale…"
+          }
+        }
+      }
+    },
+    "本地放大模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Upscale Models"
+          }
+        }
+      }
+    },
+    "本地放大计算失败，请重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local upscaling failed. Please try again."
+          }
+        }
+      }
+    },
+    "本地模型准备失败，请重试或重新下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to prepare local model. Retry or redownload."
           }
         }
       }
@@ -4842,6 +5862,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Weight %@"
+          }
+        }
+      }
+    },
+    "权重由 Kim2091 训练并按 Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC-BY-NC-SA-4.0) 协议发布，仅作为非商用独立模型包供用户按需下载。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weights trained by Kim2091 under CC-BY-NC-SA-4.0 and distributed as standalone non-commercial model packages for on-demand download."
+          }
+        }
+      }
+    },
+    "权重由 Philip Hofmann (Phhofm) 训练并按 Creative Commons Attribution 4.0 International (CC-BY-4.0) 协议发布，NovelNative 将其转换为 Core ML 包供离线本地超分按需下载。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weights trained by Philip Hofmann (Phhofm) under CC-BY-4.0 and converted by NovelNative to Core ML packages for on-demand offline upscaling."
+          }
+        }
+      }
+    },
+    "查看队列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Queue"
           }
         }
       }
@@ -4946,6 +5996,36 @@
         }
       }
     },
+    "模型下载失败（HTTP %lld）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model download failed (HTTP %lld)."
+          }
+        }
+      }
+    },
+    "模型与模式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model & Mode"
+          }
+        }
+      }
+    },
+    "模型压缩包损坏，请重新下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model archive is corrupted. Please download again."
+          }
+        }
+      }
+    },
     "模型服务连接失败": {
       "localizations": {
         "en": {
@@ -4962,6 +6042,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Model returned no recognizable tags. Try again or switch models."
+          }
+        }
+      }
+    },
+    "模型校验未通过，请重新下载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model verification failed. Please download again."
           }
         }
       }
@@ -5042,6 +6132,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Compressing image…"
+          }
+        }
+      }
+    },
+    "正在处理图像": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processing Image"
           }
         }
       }
@@ -5306,12 +6406,42 @@
         }
       }
     },
+    "清空对比选择": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Comparison"
+          }
+        }
+      }
+    },
     "清空提示词": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Clear Prompt"
+          }
+        }
+      }
+    },
+    "清空本地模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Local Models"
+          }
+        }
+      }
+    },
+    "清空本地模型失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to clear local models."
           }
         }
       }
@@ -5416,6 +6546,26 @@
         }
       }
     },
+    "滑杆": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slider"
+          }
+        }
+      }
+    },
+    "滑杆对比，左侧 %@，右侧 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slider comparison, left %1$@, right %2$@"
+          }
+        }
+      }
+    },
     "点数不足": {
       "localizations": {
         "en": {
@@ -5472,6 +6622,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Generate"
+          }
+        }
+      }
+    },
+    "生成中，剩余 1 张": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating, 1 image remaining"
+          }
+        }
+      }
+    },
+    "生成中，第 %@ 张，共 %@ 张": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating, image %1$@ of %2$@"
           }
         }
       }
@@ -5536,6 +6706,16 @@
         }
       }
     },
+    "生成队列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generation Queue"
+          }
+        }
+      }
+    },
     "生气": {
       "localizations": {
         "en": {
@@ -5566,6 +6746,16 @@
         }
       }
     },
+    "用当前参数更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update with Current Parameters"
+          }
+        }
+      }
+    },
     "用途": {
       "localizations": {
         "en": {
@@ -5586,6 +6776,16 @@
         }
       }
     },
+    "画布尺寸": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canvas Size"
+          }
+        }
+      }
+    },
     "画布操作": {
       "localizations": {
         "en": {
@@ -5602,6 +6802,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Canvas preview, aspect ratio %@"
+          }
+        }
+      }
+    },
+    "画师串 / 画风提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Artist / Style prompt"
           }
         }
       }
@@ -5702,6 +6912,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Style Prompt"
+          }
+        }
+      }
+    },
+    "画风配方": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style Recipe"
           }
         }
       }
@@ -5906,6 +7126,16 @@
         }
       }
     },
+    "移除 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %@"
+          }
+        }
+      }
+    },
     "移除参考图": {
       "localizations": {
         "en": {
@@ -5996,6 +7226,16 @@
         }
       }
     },
+    "空位": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty slot"
+          }
+        }
+      }
+    },
     "窘迫": {
       "localizations": {
         "en": {
@@ -6078,6 +7318,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Manage Tags"
+          }
+        }
+      }
+    },
+    "管理预设…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage Presets…"
           }
         }
       }
@@ -6312,6 +7562,16 @@
         }
       }
     },
+    "编辑参数预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Parameter Preset"
+          }
+        }
+      }
+    },
     "编辑标签": {
       "localizations": {
         "en": {
@@ -6388,6 +7648,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Edit Preset"
+          }
+        }
+      }
+    },
+    "编辑预设…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Preset…"
+          }
+        }
+      }
+    },
+    "网格 %@，第 %@ 行第 %@ 列": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grid %1$@, row %2$@, column %3$@"
+          }
+        }
+      }
+    },
+    "网络异常，模型下载失败": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network error. Failed to download model."
           }
         }
       }
@@ -6752,6 +8042,16 @@
         }
       }
     },
+    "补充表情词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Additional expression tags"
+          }
+        }
+      }
+    },
     "补充表情词（可选）": {
       "localizations": {
         "en": {
@@ -6788,6 +8088,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Crop to Mask"
+          }
+        }
+      }
+    },
+    "覆盖更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite"
           }
         }
       }
@@ -6888,6 +8198,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Visit Project Homepage"
+          }
+        }
+      }
+    },
+    "识别标签（已选 %@ / %@）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detected Tags (%1$@ / %2$@ Selected)"
           }
         }
       }
@@ -7132,6 +8452,16 @@
         }
       }
     },
+    "调整对比配方…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Comparison Recipes…"
+          }
+        }
+      }
+    },
     "调皮": {
       "localizations": {
         "en": {
@@ -7212,6 +8542,16 @@
         }
       }
     },
+    "质量词：%@ · 负面词：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality: %1$@ · UC: %2$@"
+          }
+        }
+      }
+    },
     "超出上限": {
       "localizations": {
         "en": {
@@ -7232,6 +8572,16 @@
         }
       }
     },
+    "超出设备上限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exceeds Device Limit"
+          }
+        }
+      }
+    },
     "跟随当前模型": {
       "localizations": {
         "en": {
@@ -7242,12 +8592,42 @@
         }
       }
     },
+    "轻": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        }
+      }
+    },
     "轻点全屏放大查看": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Tap to inspect full screen"
+          }
+        }
+      }
+    },
+    "轻点管理生成队列，长按可停止生成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to manage queue, or touch and hold to stop"
+          }
+        }
+      }
+    },
+    "轻点输入提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to enter prompt"
           }
         }
       }
@@ -7322,6 +8702,16 @@
         }
       }
     },
+    "输出分辨率超出当前设备内存上限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output resolution exceeds this device's memory limit."
+          }
+        }
+      }
+    },
     "输出尺寸": {
       "localizations": {
         "en": {
@@ -7352,6 +8742,16 @@
         }
       }
     },
+    "进行中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Progress"
+          }
+        }
+      }
+    },
     "远端未返回可用模型，可手动填写模型 ID": {
       "localizations": {
         "en": {
@@ -7363,6 +8763,16 @@
       }
     },
     "连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected"
+          }
+        }
+      }
+    },
+    "连接成功": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -7398,6 +8808,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Append to Positive"
+          }
+        }
+      }
+    },
+    "退出双配方对比": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Recipe Comparison"
+          }
+        }
+      }
+    },
+    "退出对比（保留 A）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Comparison (Keep A)"
           }
         }
       }
@@ -7472,6 +8902,26 @@
         }
       }
     },
+    "通用去噪": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General Denoiser"
+          }
+        }
+      }
+    },
+    "通用极速 4x": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Universal Fast 4x"
+          }
+        }
+      }
+    },
     "遮罩": {
       "localizations": {
         "en": {
@@ -7502,6 +8952,16 @@
         }
       }
     },
+    "配套负向词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negative Prompt"
+          }
+        }
+      }
+    },
     "配套负向词（可选）": {
       "localizations": {
         "en": {
@@ -7528,6 +8988,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Recipe Name"
+          }
+        }
+      }
+    },
+    "配方模式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recipe Mode"
+          }
+        }
+      }
+    },
+    "配方详情": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recipe Details"
           }
         }
       }
@@ -7572,12 +9052,32 @@
         }
       }
     },
+    "配色提示词": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Color palette prompt"
+          }
+        }
+      }
+    },
     "配色提示词（可选）": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Coloring prompt (optional)"
+          }
+        }
+      }
+    },
+    "采样与批次": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sampling & Batch"
           }
         }
       }
@@ -7612,6 +9112,16 @@
         }
       }
     },
+    "重命名": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename"
+          }
+        }
+      }
+    },
     "重命名 %@": {
       "localizations": {
         "en": {
@@ -7628,6 +9138,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Rename or Merge Tag"
+          }
+        }
+      }
+    },
+    "重命名预设": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename Preset"
           }
         }
       }
@@ -7722,6 +9242,26 @@
         }
       }
     },
+    "降噪": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denoise"
+          }
+        }
+      }
+    },
+    "降噪模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denoise Model"
+          }
+        }
+      }
+    },
     "随机": {
       "localizations": {
         "en": {
@@ -7782,6 +9322,16 @@
         }
       }
     },
+    "需下载模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Models to Download"
+          }
+        }
+      }
+    },
     "非官方客户端": {
       "localizations": {
         "en": {
@@ -7832,6 +9382,16 @@
         }
       }
     },
+    "预设名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset Name"
+          }
+        }
+      }
+    },
     "风格参考": {
       "localizations": {
         "en": {
@@ -7868,6 +9428,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Maximum of 16 style references reached"
+          }
+        }
+      }
+    },
+    "风格参考图（%@）": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style References (%@)"
           }
         }
       }

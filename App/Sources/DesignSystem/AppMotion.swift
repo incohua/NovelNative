@@ -23,8 +23,50 @@ enum AppMotion {
         reduceMotion ? reduceMotionFade : .smooth(duration: 0.22)
     }
 
+    /// 按压微反馈动画（按钮/胶囊/标签芯片按压与弹回）。
+    static func press(reduceMotion: Bool, duration: Double = 0.16) -> Animation {
+        reduceMotion ? .easeOut(duration: min(duration, 0.14)) : .snappy(duration: duration)
+    }
+
     /// 数值文本滚动过渡：开启 Reduce Motion 时降级为静态替换（`.identity`）。
     static func numericTransition(reduceMotion: Bool) -> ContentTransition {
         reduceMotion ? .identity : .numericText()
+    }
+}
+
+/// 全局统一的按压微缩放 / 不透明度反馈按钮样式（自动响应系统 Reduce Motion）。
+///
+/// 对于已挂载 `.glassEffect(.regular.interactive())` 的按钮，应使用 `.opacityOnly`
+/// 或交由系统液态玻璃自行处理缩放，避免叠加双重 `scaleEffect`。
+struct AppPressButtonStyle: ButtonStyle {
+    let pressedScale: CGFloat
+    let pressedOpacity: Double
+    let duration: Double
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        pressedScale: CGFloat = 0.94,
+        pressedOpacity: Double = 0.82,
+        duration: Double = 0.16
+    ) {
+        self.pressedScale = pressedScale
+        self.pressedOpacity = pressedOpacity
+        self.duration = duration
+    }
+
+    static let chip = AppPressButtonStyle(pressedScale: 0.94, pressedOpacity: 0.82, duration: 0.16)
+    static let pill = AppPressButtonStyle(pressedScale: 0.92, pressedOpacity: 0.82, duration: 0.16)
+    static let compactControl = AppPressButtonStyle(pressedScale: 0.94, pressedOpacity: 0.8, duration: 0.14)
+    static let opacityOnly = AppPressButtonStyle(pressedScale: 1.0, pressedOpacity: 0.72, duration: 0.14)
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(reduceMotion || pressedScale == 1.0 ? 1.0 : (configuration.isPressed ? pressedScale : 1.0))
+            .opacity(configuration.isPressed ? pressedOpacity : 1.0)
+            .animation(
+                AppMotion.press(reduceMotion: reduceMotion, duration: duration),
+                value: configuration.isPressed
+            )
     }
 }

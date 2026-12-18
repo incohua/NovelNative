@@ -290,4 +290,97 @@ struct RecipeManagementTests {
         #expect(extractedA.positivePrompt == "oil painting, impasto")
         #expect(extractedB.positivePrompt == "watercolor, soft light")
     }
+
+    @Test("含归档配方拖拽调序仅重排可见槽位、归档禁止套用且副本完整保留预编码签名")
+    func archivedRecipeReorderExclusionAndDuplicateSignatures() throws {
+        let store = StylePresetStore.inMemory()
+        let activeA = StylePreset(name: "A", positivePrompt: "a")
+        let archivedMid = StylePreset(name: "已归档", positivePrompt: "old", isArchived: true)
+        let activeB = StylePreset(
+            name: "B",
+            positivePrompt: "b",
+            vibeAttachments: [
+                StylePresetVibeAttachment(
+                    imageFileName: "vibe.jpg",
+                    strength: 0.7,
+                    informationExtracted: 0.8,
+                    preencodedFileName: "vibe.naiv4vibe",
+                    preencodedModelKeys: ["v4-5full"],
+                    preencodedSignatures: ["v4-5full@0.80"]
+                )
+            ]
+        )
+        let activeC = StylePreset(name: "C", positivePrompt: "c")
+        store.saveAll([activeA, archivedMid, activeB, activeC])
+
+        let model = TestModelFactory.makeGenerateModel(stylePresetStore: store)
+        let visible = model.filteredStylePresets(filter: .all, sortOrder: .custom)
+        #expect(visible.map(\.id) == [activeA.id, activeB.id, activeC.id])
+
+        // 在不含归档项的可见列表中将末尾 C（索引 2）拖到第 0 位：归档项必须原地保留在索引 1
+        model.moveStylePresets(
+            currentVisibleOrder: visible.map(\.id),
+            fromOffsets: IndexSet(integer: 2),
+            toOffset: 0
+        )
+        #expect(model.stylePresets.map(\.id) == [activeC.id, archivedMid.id, activeA.id, activeB.id])
+
+        // 归档配方不得被 selectStylePreset 套用
+        model.selectStylePreset(archivedMid.id)
+        #expect(model.activeStylePresetID == nil)
+
+        // 创建副本必须完整保留 preencodedSignatures，确保 Anlas 估算不失真
+        let duplicated = try #require(model.duplicateStylePreset(id: activeB.id))
+        #expect(duplicated.vibeAttachments.first?.preencodedSignatures == ["v4-5full@0.80"])
+    }
+
+    @Test("RecipeLibraryModel 独立操作与 GenerateModel 组合委托一致，归档与撤销删除自动清理并恢复选中配方")
+    func recipeLibraryModelDelegationAndSelectionConsistency() throws {
+        let presetA = StylePreset(name: "水彩 A", positivePrompt: "watercolor, soft light")
+        let presetB = StylePreset(name: "油画 B", positivePrompt: "oil painting, impasto")
+        let store = StylePresetStore.inMemory([presetA, presetB])
+        let model = TestModelFactory.makeGenerateModel(stylePresetStore: store)
+
+        // 1. 直接通过 recipes 子域执行收藏、复制、新建、重命名，GenerateModel 实时同步可见
+        model.recipes.toggleFavoriteStylePreset(id: presetA.id)
+        #expect(model.stylePresets.first(where: { $0.id == presetA.id })?.isFavorite == true)
+
+        let duplicated = try #require(model.recipes.duplicateStylePreset(id: presetB.id))
+        #expect(model.stylePresets.contains(where: { $0.id == duplicated.id }))
+
+        var renamedEvents: [(UUID, String)] = []
+        model.onStylePresetRenamed = { id, name in
+            renamedEvents.append((id, name))
+        }
+        var updatedA = try #require(model.recipes.stylePresets.first(where: { $0.id == presetA.id }))
+        updatedA.name = "透明水彩 A"
+        model.recipes.saveStylePreset(updatedA)
+        #expect(model.stylePresets.first(where: { $0.id == presetA.id })?.name == "透明水彩 A")
+        #expect(renamedEvents.count == 1)
+        #expect(renamedEvents.first?.0 == presetA.id)
+        #expect(renamedEvents.first?.1 == "透明水彩 A")
+
+        // 2. 双配方选中态下归档 A，自动清理 activeStylePresetID 并保留 comparisonStylePresetID
+        model.setStyleComparison(presetA: presetA.id, presetB: presetB.id)
+        #expect(model.activeStylePresetID == presetA.id)
+        #expect(model.comparisonStylePresetID == presetB.id)
+
+        model.recipes.setArchiveStylePreset(id: presetA.id, isArchived: true)
+        #expect(model.activeStylePresetID == nil)
+        #expect(model.comparisonStylePresetID == presetB.id)
+
+        // 取消归档并重新双选后，通过 recipes 发起可撤销删除，自动清理选中态；撤销删除后自动恢复原选中态
+        model.recipes.setArchiveStylePreset(id: presetA.id, isArchived: false)
+        model.setStyleComparison(presetA: presetA.id, presetB: presetB.id)
+        model.recipes.deleteStylePresetsWithUndo(ids: [presetA.id])
+        #expect(model.activeStylePresetID == nil)
+        #expect(model.pendingRecipeDeletion != nil)
+        #expect(!model.stylePresets.contains(where: { $0.id == presetA.id }))
+
+        model.recipes.undoPendingRecipeDeletion()
+        #expect(model.pendingRecipeDeletion == nil)
+        #expect(model.stylePresets.contains(where: { $0.id == presetA.id }))
+        #expect(model.activeStylePresetID == presetA.id)
+        #expect(model.comparisonStylePresetID == presetB.id)
+    }
 }

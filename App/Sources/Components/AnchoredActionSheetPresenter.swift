@@ -115,28 +115,20 @@ private struct AnchoredActionSheetAnchorView: UIViewRepresentable {
             }
 
             if let existing = presenter.presentedViewController {
-                if existing.isBeingDismissed {
+                if existing.isBeingDismissed || existing.isBeingPresented {
                     guard !isWaitingForDismissTransition else { return }
                     isWaitingForDismissTransition = true
-                    if let transitionCoordinator = existing.transitionCoordinator {
-                        transitionCoordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-                                self.isWaitingForDismissTransition = false
-                                guard self.isPresented.wrappedValue, let anchor = self.anchorView else { return }
-                                self.presentIfNeeded(from: anchor)
-                            }
-                        }
-                    } else {
-                        retryTask?.cancel()
-                        retryTask = Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .milliseconds(80))
-                            guard !Task.isCancelled, let self else { return }
-                            self.isWaitingForDismissTransition = false
-                            self.retryTask = nil
-                            guard self.isPresented.wrappedValue, let anchor = self.anchorView else { return }
-                            self.presentIfNeeded(from: anchor)
-                        }
+                    retryTask?.cancel()
+                    retryTask = Task { @MainActor [weak self] in
+                        await ModalPresentationCoordinator.waitUntilReadyToPresent(
+                            from: self?.anchorView,
+                            maxWait: .milliseconds(550)
+                        )
+                        guard !Task.isCancelled, let self else { return }
+                        self.isWaitingForDismissTransition = false
+                        self.retryTask = nil
+                        guard self.isPresented.wrappedValue, let anchor = self.anchorView else { return }
+                        self.presentIfNeeded(from: anchor)
                     }
                     return
                 }

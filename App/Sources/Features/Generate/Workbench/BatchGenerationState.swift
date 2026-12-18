@@ -8,13 +8,15 @@ struct BatchGenerationState: Equatable {
     var previewData: Data?
     var completedSteps: Int?
     var selectedIndex: Int
+    var comparison: ComparisonGenerationProgress?
 
     init(
         totalCount: Int = 1,
         completedImages: [GeneratedImage] = [],
         previewData: Data? = nil,
         completedSteps: Int? = nil,
-        selectedIndex: Int = 0
+        selectedIndex: Int = 0,
+        comparison: ComparisonGenerationProgress? = nil
     ) {
         let clampedTotal = max(1, totalCount)
         self.totalCount = clampedTotal
@@ -22,6 +24,7 @@ struct BatchGenerationState: Equatable {
         self.previewData = previewData
         self.completedSteps = completedSteps
         self.selectedIndex = min(max(selectedIndex, 0), clampedTotal - 1)
+        self.comparison = comparison
     }
 
     /// 当前正在生成的槽位下标（`0..<totalCount`）。

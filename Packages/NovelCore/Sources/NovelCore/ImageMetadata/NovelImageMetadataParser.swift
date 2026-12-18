@@ -12,7 +12,7 @@ public enum NovelImageMetadataParser {
     private static let maxDecompressedBytes = 4_194_304
     private static let maxTotalPNGTextBytes = 8_388_608
     private static let maxPNGTextChunkCount = 64
-    private static let maxStealthPixelCount = 8_388_608
+    private static let maxStealthPixelCount = 25_000_000
     private static let maxImportedCharacterCount = NovelImageModel.v5Full.maxCharacterCount
     private static let allowedPNGTextKeys: Set<String> = [
         "Comment",

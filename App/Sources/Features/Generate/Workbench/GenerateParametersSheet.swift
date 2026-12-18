@@ -33,6 +33,10 @@ struct GenerateParametersSheet: View {
     @State private var customHeightText = ""
     @State private var hasCopiedSeed = false
     @State private var seedClipboardFeedbackCount = 0
+    @State private var isNewPresetEditorPresented = false
+    @State private var isPresetManagerPresented = false
+    @State private var scrollToCustomTask: Task<Void, Never>?
+    @State private var focusSeedTask: Task<Void, Never>?
 
     init(
         model: GenerateModel,
@@ -135,11 +139,12 @@ struct GenerateParametersSheet: View {
                     .navigationTitle("参数")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
+                        ToolbarItem(placement: .topBarLeading) {
                             Button("重置", action: resetParameters)
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成", action: closeSheet)
+                                .buttonStyle(.borderedProminent)
                         }
                         ToolbarItemGroup(placement: .keyboard) {
                             Spacer()
@@ -164,14 +169,40 @@ struct GenerateParametersSheet: View {
     private var parametersScrollContent: some View {
         ScrollViewReader { scrollProxy in
             Form {
+                parameterPresetsSection
                 samplingCoreSection
                 reproductionAndBatchSection
                 if showsSamplingDetailsSection {
                     samplingDetailsSection
+                        .transition(.opacity)
                 }
                 canvasAndDefaultsSection
             }
+            .animation(panelAnimation, value: showsSamplingDetailsSection)
             .sensoryFeedback(.success, trigger: seedClipboardFeedbackCount)
+            .navigationDestination(isPresented: $isPresetManagerPresented) {
+                GenerationParameterPresetManagerView(model: model) {
+                    isPresetManagerPresented = false
+                    syncCustomDimensionTextFromModel()
+                }
+            }
+            .sheet(isPresented: $isNewPresetEditorPresented) {
+                GenerationParameterPresetEditorView(
+                    preset: nil,
+                    initialSnapshot: model.currentParameterSnapshot,
+                    onSave: { id, name, parameters in
+                        withAnimation(panelAnimation) {
+                            _ = model.saveParameterPreset(
+                                id: id,
+                                name: name,
+                                parameters: parameters,
+                                applyImmediately: true
+                            )
+                        }
+                        syncCustomDimensionTextFromModel()
+                    }
+                )
+            }
             .onChange(of: resetTrigger) { _, trigger in
                 guard trigger != nil else { return }
                 resetTrigger = nil
@@ -244,6 +275,10 @@ struct GenerateParametersSheet: View {
                 }
             }
             .onDisappear {
+                scrollToCustomTask?.cancel()
+                scrollToCustomTask = nil
+                focusSeedTask?.cancel()
+                focusSeedTask = nil
                 focusedField = nil
                 commitCustomWidthText()
                 commitCustomHeightText()
@@ -253,19 +288,108 @@ struct GenerateParametersSheet: View {
     }
 
     private func scrollToCustomResolution(using scrollProxy: ScrollViewProxy) {
-        Task { @MainActor in
+        scrollToCustomTask?.cancel()
+        scrollToCustomTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
             withAnimation(panelAnimation) {
                 scrollProxy.scrollTo("resolution-section", anchor: .top)
             }
+            scrollToCustomTask = nil
         }
     }
 
     private func focusSeedFieldAfterDelay() {
-        Task { @MainActor in
+        focusSeedTask?.cancel()
+        focusSeedTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
             focusedField = .seed
+            focusSeedTask = nil
         }
+    }
+
+    private var parameterPresetsSection: some View {
+        let matchedPreset = model.matchingParameterPreset
+        let presets = model.parameterPresets
+
+        return Section {
+            HStack(spacing: 10) {
+                Menu {
+                    if !presets.isEmpty {
+                        Section {
+                            ForEach(presets) { preset in
+                                Toggle(
+                                    isOn: Binding(
+                                        get: { matchedPreset?.id == preset.id },
+                                        set: { _ in applyParameterPreset(preset) }
+                                    )
+                                ) {
+                                    Text(preset.name)
+                                    Text(preset.parameters.menuSubtitleText)
+                                }
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("新建预设…", systemImage: AppSymbols.add) {
+                            presentNewPresetEditor()
+                        }
+
+                        if !presets.isEmpty {
+                            Button("管理预设…", systemImage: AppSymbols.parameters) {
+                                isPresetManagerPresented = true
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: AppSymbols.parameterPreset)
+                            .foregroundStyle(matchedPreset != nil ? Color.accentColor : Color(.secondaryLabel))
+                        Text(matchedPreset?.name ?? String(localized: "参数预设"))
+                            .font(.body.weight(matchedPreset != nil ? .medium : .regular))
+                            .foregroundStyle(matchedPreset != nil ? Color.accentColor : Color.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: AppSymbols.chevronUpDown)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .contentShape(.rect)
+                .menuOrder(.fixed)
+                .accessibilityIdentifier(AccessibilityID.Generate.parameterPresetsMenu)
+
+                Button("新建参数预设", systemImage: AppSymbols.add) {
+                    presentNewPresetEditor()
+                }
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 32, height: 32)
+                .background(Color.accentColor.opacity(0.14), in: .circle)
+                .contentShape(Circle().inset(by: -6))
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(AccessibilityID.Generate.saveParameterPresetButton)
+            }
+        }
+    }
+
+    private func presentNewPresetEditor() {
+        focusedField = nil
+        isNewPresetEditorPresented = true
+    }
+
+    private func applyParameterPreset(_ preset: GenerationParameterPreset) {
+        focusedField = nil
+        withAnimation(panelAnimation) {
+            _ = model.applyParameterPreset(id: preset.id)
+        }
+        syncCustomDimensionTextFromModel()
     }
 
     private var samplingCoreSection: some View {
@@ -461,8 +585,8 @@ struct GenerateParametersSheet: View {
                                 .buttonStyle(.borderless)
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tint)
-                                .frame(width: 28, height: 28)
-                                .contentShape(.rect)
+                                .frame(width: 40, height: 40)
+                                .contentShape(.rect.inset(by: -2))
                         }
                     }
                 }
@@ -609,7 +733,7 @@ struct GenerateParametersSheet: View {
     }
 
     private var seedInputRow: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             TextField("输入种子", text: $seedText)
                 .keyboardType(.numberPad)
                 .monospacedDigit()
@@ -626,8 +750,8 @@ struct GenerateParametersSheet: View {
                     .buttonStyle(.borderless)
                     .font(.body)
                     .foregroundStyle(Color(.tertiaryLabel))
-                    .frame(width: 30, height: 30)
-                    .contentShape(.rect)
+                    .frame(width: 38, height: 40)
+                    .contentShape(.rect.inset(by: -3))
             }
 
             Button("换一个种子", systemImage: AppSymbols.seedRandom, action: rollNewFixedSeed)
@@ -635,8 +759,8 @@ struct GenerateParametersSheet: View {
                 .buttonStyle(.borderless)
                 .font(.body)
                 .foregroundStyle(Color(.secondaryLabel))
-                .frame(width: 32, height: 32)
-                .contentShape(.rect)
+                .frame(width: 38, height: 40)
+                .contentShape(.rect.inset(by: -3))
                 .accessibilityIdentifier(AccessibilityID.Generate.seedRandomizeButton)
 
             if seedText.isEmpty {
@@ -645,8 +769,8 @@ struct GenerateParametersSheet: View {
                     .buttonStyle(.borderless)
                     .font(.body)
                     .foregroundStyle(Color(.secondaryLabel))
-                    .frame(width: 32, height: 32)
-                    .contentShape(.rect)
+                    .frame(width: 38, height: 40)
+                    .contentShape(.rect.inset(by: -3))
             } else {
                 Button(
                     hasCopiedSeed ? "已复制" : "复制种子",
@@ -657,8 +781,8 @@ struct GenerateParametersSheet: View {
                 .buttonStyle(.borderless)
                 .font(.body)
                 .foregroundStyle(hasCopiedSeed ? Color.green : Color(.secondaryLabel))
-                .frame(width: 32, height: 32)
-                .contentShape(.rect)
+                .frame(width: 38, height: 40)
+                .contentShape(.rect.inset(by: -3))
                 .accessibilityIdentifier(AccessibilityID.Generate.seedCopyButton)
             }
         }

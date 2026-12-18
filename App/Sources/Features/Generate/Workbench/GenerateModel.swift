@@ -4,10 +4,23 @@ import Observation
 import Synchronization
 import UIKit
 
+/// 生成页/灯箱删图后的临时可撤销记录，支持单图删空退回主画布后仍保留 5 秒撤销恢复入口。
+nonisolated struct PendingStageImageDeletion: Identifiable, Sendable {
+    let id = UUID()
+    let image: GeneratedImage
+    let index: Int
+    let galleryRecordID: UUID?
+    let hadGalleryRecord: Bool
+}
+
 @MainActor
 @Observable
 final class GenerateModel {
-    private var baseParams: ImageGenerationParams
+    var baseParams: ImageGenerationParams {
+        didSet {
+            persistLastParametersIfNeeded()
+        }
+    }
     var positivePrompt: String = "" {
         didSet {
             updatePromptPresenceFlags()
@@ -32,8 +45,8 @@ final class GenerateModel {
     private(set) var isNegativePromptNonEmpty = false
     var isPromptEditing = false
     var promptEditorMode: PromptEditorMode = .text
-    private var activeSeedMode: SeedMode = .random
-    private var pendingFreshManualSeed = false
+    var activeSeedMode: SeedMode = .random
+    var pendingFreshManualSeed = false
     /// 标签视图底部「添加标签」输入框的草稿。
     var tagDraft = ""
 
@@ -75,7 +88,7 @@ final class GenerateModel {
         set { referenceCanvas.activeFocusedInpaintContext = newValue }
     }
 
-    private(set) var phase: GenerationPhase = .idle {
+    var phase: GenerationPhase = .idle {
         didSet {
             syncCoarsePhaseFlags()
         }
@@ -83,20 +96,29 @@ final class GenerateModel {
     /// 供父级容器（如导航栏按钮）做粗粒度订阅的只读标志，避免 SSE 中间帧高频重绘外层页面。
     private(set) var isGenerating = false
     private(set) var hasCompletedArtwork = false
-    private(set) var completedImageDimensions: [(width: Int, height: Int)] = []
+    var completedImageDimensions: [(width: Int, height: Int)] = []
     var tagSuggestions: [TagSuggestion] {
         promptAssistant.tagSuggestions
     }
-    private(set) var completionFeedbackCount = 0
-    private(set) var photoSaveSuccessFeedbackCount = 0
-    private(set) var photoSaveErrorFeedbackCount = 0
+    var submitFeedbackCount = 0
+    var completionFeedbackCount = 0
+    var photoSaveSuccessFeedbackCount = 0
+    var photoSaveErrorFeedbackCount = 0
     private(set) var isSavingPhoto = false
+    var isSavingComparisonComposite = false
     var vibeCacheHitCount: Int {
         referenceCanvas.vibeCacheHitCount
     }
-    private(set) var errorState: GenerateErrorState?
-    private(set) var actionAlertMessage: String?
-    private(set) var stylePresets: [StylePreset] = []
+    var errorState: GenerateErrorState?
+    var actionAlertMessage: String?
+    var stylePresets: [StylePreset] {
+        recipes.stylePresets
+    }
+    var pendingRecipeDeletion: StylePresetUndoDeletion? {
+        recipes.pendingRecipeDeletion
+    }
+    private(set) var pendingStageImageDeletion: PendingStageImageDeletion?
+    private(set) var parameterPresets: [GenerationParameterPreset] = []
     private(set) var pendingPostLightboxAction: PostLightboxAction?
     var magicPromptState: MagicPromptState {
         promptAssistant.magicPromptState
@@ -112,32 +134,62 @@ final class GenerateModel {
         set { promptAssistant.isMagicPromptUnconfiguredAlertPresented = newValue }
     }
     var activeStylePresetID: UUID?
+    /// 双配方对比时的第二套配方（槽位 B）；与 `activeStylePresetID`（槽位 A）同时有效且互异时进入双配方对比模式。
+    var comparisonStylePresetID: UUID?
+    var comparisonDisplayMode: RecipeComparisonDisplayMode = .sideBySide
 
+    var onArtworkEmitted: ((ProducedArtworkEmission) -> Void)?
     var onImagesProduced: (([GeneratedImage], ImageGenerationParams) -> Void)?
     var onRequireOnboarding: (() -> Void)?
     var onOpenServerManagement: (() -> Void)?
     var onOpenLLMSettings: (() -> Void)?
     var onOpenAIPromptSettings: (() -> Void)?
     var onSaveImportedAsRecipe: ((StylePresetDraft) -> Void)?
+    var onStylePresetRenamed: ((UUID, String) -> Void)? {
+        get { recipes.onStylePresetRenamed }
+        set { recipes.onStylePresetRenamed = newValue }
+    }
+    var onPendingRecipeDeletionChanged: ((Set<UUID>) -> Void)? {
+        get { recipes.onPendingRecipeDeletionChanged }
+        set { recipes.onPendingRecipeDeletionChanged = newValue }
+    }
+    var onStylePresetsPermanentlyDeleted: ((Set<UUID>) -> Void)? {
+        get { recipes.onStylePresetsPermanentlyDeleted }
+        set { recipes.onStylePresetsPermanentlyDeleted = newValue }
+    }
 
     let settings: SettingsModel
     let imageFiles: any GalleryImageFileStore
     let recipeImageFiles: any GalleryImageFileStore
     let tagCatalog: any TagCatalogQuerying
+    /// 独立配方库子域 Model。
+    let recipes: RecipeLibraryModel
     /// 独立提示词联想与 AI 魔法润色子域 Model。
     let promptAssistant: PromptAssistantModel
     /// 独立参考图、Vibe 编码缓存与局部重绘/涂鸦画布子域 Model。
     let referenceCanvas: ReferenceAndCanvasModel
+    /// 独立非阻塞生成队列与步数进度子域 Model。
+    let queue = GenerationQueueModel()
+    /// 独立高频 SSE 流式预览子域 Model（隔离 28 步中间帧重绘至画布云雾叶子视图）。
+    let liveStream = LiveStreamPreviewModel()
+    /// 非 `@Observable` 文本编辑器光标追踪器（供光标感知联想与权重调整按需读取，避免移动光标整树重绘）。
+    @ObservationIgnored let promptSelectionTracker = PromptSelectionTracker()
+    /// 程序化替换标签后写入 `PromptTextView` 的目标光标字符选区。
+    var pendingPromptSelection: Range<Int>?
     private let cooccurrencePack: any CooccurrenceDataPackManaging
-    private let stylePresetStore: StylePresetStore
-    private let backgroundGuard: BackgroundExecutionGuard
+    private let parameterStore: GenerationParameterStore
+    let backgroundGuard: BackgroundExecutionGuard
     private let recoveryStore: PendingGenerationRecoveryStore
-    private var previousCompletedPhase: GenerationPhase?
-    private var previousCompletedDimensions: [(width: Int, height: Int)] = []
-    private var generationTask: Task<Void, Never>?
-    private var activeGenerationToken: UUID?
-    private var activeRecoveryTaskID: String?
+    var previousCompletedPhase: GenerationPhase?
+    var previousCompletedDimensions: [(width: Int, height: Int)] = []
+    var generationTask: Task<Void, Never>?
+    var activeGenerationToken: UUID?
+    private var activeRecoveryTaskIDs: Set<String> = []
     private var isApplyingMagicPromptUpdate = false
+    private var pendingStageDeletionClearTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPersistedParameterSnapshot: GenerationParameterSnapshot?
+    @ObservationIgnored private var parameterPersistTask: Task<Void, Never>?
+    @ObservationIgnored private let parameterPersistDebounce: Duration
     @ObservationIgnored private let memoryWarningTaskBox = Mutex<Task<Void, Never>?>(nil)
 
     init(
@@ -145,13 +197,16 @@ final class GenerateModel {
         imageFiles: any GalleryImageFileStore,
         recipeImageFiles: any GalleryImageFileStore,
         stylePresetStore: StylePresetStore,
+        parameterStore: GenerationParameterStore,
         tagCatalog: any TagCatalogQuerying,
         cooccurrencePack: any CooccurrenceDataPackManaging,
         danbooruOnline: (any DanbooruOnlineTagQuerying)?,
         translationCoordinator: PromptTranslationCoordinator,
         backgroundGuard: BackgroundExecutionGuard,
-        recoveryStore: PendingGenerationRecoveryStore
+        recoveryStore: PendingGenerationRecoveryStore,
+        parameterPersistDebounce: Duration = .milliseconds(300)
     ) {
+        self.parameterPersistDebounce = parameterPersistDebounce
         self.settings = settings
         self.imageFiles = imageFiles
         self.recipeImageFiles = recipeImageFiles
@@ -162,21 +217,70 @@ final class GenerateModel {
             cooccurrencePack: cooccurrencePack,
             danbooruOnline: danbooruOnline
         )
+        self.recipes = RecipeLibraryModel(
+            stylePresetStore: stylePresetStore,
+            imageFiles: imageFiles,
+            recipeImageFiles: recipeImageFiles,
+            tagCatalog: tagCatalog
+        )
         self.promptAssistant = PromptAssistantModel(
             settings: settings,
             completionOrchestrator: completionOrchestrator,
             translationCoordinator: translationCoordinator
         )
         self.referenceCanvas = ReferenceAndCanvasModel(recipeImageFiles: recipeImageFiles)
-        self.stylePresetStore = stylePresetStore
+        self.parameterStore = parameterStore
         self.backgroundGuard = backgroundGuard
         self.recoveryStore = recoveryStore
-        self.stylePresets = stylePresetStore.loadAll()
-        self.baseParams = ImageGenerationParams(
+        self.parameterPresets = parameterStore.loadPresets()
+        let defaultParams = ImageGenerationParams(
             model: .v45Full,
             prompt: "",
             outputFormat: settings.defaultOutputFormat
         )
+        if let restoredParameters = parameterStore.loadLastParameters() {
+            self.lastPersistedParameterSnapshot = restoredParameters
+            self.baseParams = restoredParameters.applying(to: defaultParams)
+        } else {
+            self.lastPersistedParameterSnapshot = GenerationParameterSnapshot(from: defaultParams)
+            self.baseParams = defaultParams
+        }
+        self.recipes.onInvalidatedPresetIDs = { [weak self] invalidatedIDs in
+            guard let self else { return }
+            if let activeID = self.activeStylePresetID, invalidatedIDs.contains(activeID) {
+                self.activeStylePresetID = nil
+            }
+            if let comparisonID = self.comparisonStylePresetID, invalidatedIDs.contains(comparisonID) {
+                self.comparisonStylePresetID = nil
+            }
+        }
+        self.recipes.currentActiveSelectionProvider = { [weak self] in
+            (self?.activeStylePresetID, self?.comparisonStylePresetID)
+        }
+        self.recipes.onRestoreActiveSelection = { [weak self] previousActiveID, previousComparisonID in
+            guard let self else { return }
+            if self.activeStylePresetID == nil,
+                let previousActiveID,
+                let restored = self.recipes.preset(id: previousActiveID),
+                !restored.isArchived
+            {
+                self.activeStylePresetID = previousActiveID
+            }
+            if self.comparisonStylePresetID == nil,
+                let previousComparisonID,
+                previousComparisonID != self.activeStylePresetID,
+                let restored = self.recipes.preset(id: previousComparisonID),
+                !restored.isArchived
+            {
+                self.comparisonStylePresetID = previousComparisonID
+            }
+        }
+        self.recipes.onPruneRecipeVibeCache = { [weak self] orphans in
+            self?.referenceCanvas.pruneRecipeVibeCache(removingFileNames: orphans)
+        }
+        self.recipes.onActionError = { [weak self] message in
+            self?.actionAlertMessage = message
+        }
         let warningTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(
                 named: UIApplication.didReceiveMemoryWarningNotification
@@ -448,7 +552,28 @@ final class GenerateModel {
     }
 
     var estimatedAnlas: Int {
-        AnlasCalculator.estimateSequentialCost(
+        if let recipeA = activeStylePreset, let recipeB = comparisonStylePreset, recipeA.id != recipeB.id {
+            var singleParams = baseParams
+            singleParams.sampleCount = 1
+            let isOpus = settings.subscription?.isOpus == true
+            let isV5QuotaDepleted = settings.subscription?.usage?.isNegative == true
+            let costA = AnlasCalculator.estimateSequentialCost(
+                for: singleParams,
+                isOpus: isOpus,
+                uncachedVibeCount: uncachedVibeCountForAnlas(for: recipeA.vibeAttachments),
+                activeVibeCount: activeVibeCountForAnlas(for: recipeA.vibeAttachments),
+                isV5QuotaDepleted: isV5QuotaDepleted
+            )
+            let costB = AnlasCalculator.estimateSequentialCost(
+                for: singleParams,
+                isOpus: isOpus,
+                uncachedVibeCount: uncachedVibeCountForAnlas(for: recipeB.vibeAttachments),
+                activeVibeCount: activeVibeCountForAnlas(for: recipeB.vibeAttachments),
+                isV5QuotaDepleted: isV5QuotaDepleted
+            )
+            return costA + costB
+        }
+        return AnlasCalculator.estimateSequentialCost(
             for: baseParams,
             isOpus: settings.subscription?.isOpus == true,
             uncachedVibeCount: uncachedVibeCountForAnlas,
@@ -509,6 +634,10 @@ final class GenerateModel {
     }
 
     private var activeVibeCountForAnlas: Int {
+        activeVibeCountForAnlas(for: activeStylePreset?.vibeAttachments ?? [])
+    }
+
+    private func activeVibeCountForAnlas(for recipeAttachments: [StylePresetVibeAttachment]) -> Int {
         guard supportsVibeTransferForActiveContext else { return 0 }
         if baseParams.directorReferences.contains(where: \.isEnabled) || referenceDraft.hasEnabledPreciseReferences {
             return 0
@@ -520,14 +649,18 @@ final class GenerateModel {
             return min(baseParams.vibeReferences.count, VibeReference.maxCount)
         }
         guard baseParams.img2img == nil else { return 0 }
-        return min(activeStylePreset?.vibeAttachments.count ?? 0, VibeReference.maxCount)
+        return min(recipeAttachments.count, VibeReference.maxCount)
     }
 
     private var uncachedVibeCountForAnlas: Int {
+        uncachedVibeCountForAnlas(for: activeStylePreset?.vibeAttachments ?? [])
+    }
+
+    private func uncachedVibeCountForAnlas(for recipeAttachments: [StylePresetVibeAttachment]) -> Int {
         referenceCanvas.uncachedVibeCountForAnlas(
             supportsVibeTransfer: supportsVibeTransferForActiveContext,
             baseParams: baseParams,
-            recipeAttachments: activeStylePreset?.vibeAttachments ?? []
+            recipeAttachments: recipeAttachments
         )
     }
 
@@ -566,6 +699,23 @@ final class GenerateModel {
         return stylePresets.first { $0.id == activeStylePresetID }
     }
 
+    var comparisonStylePreset: StylePreset? {
+        guard let comparisonStylePresetID, comparisonStylePresetID != activeStylePresetID else {
+            return nil
+        }
+        return stylePresets.first { $0.id == comparisonStylePresetID && !$0.isArchived }
+    }
+
+    /// 是否已同时选中互异的两套可用配方，点击生成时将以同提示词 + 同种子并发出图对比。
+    var isStyleComparisonActive: Bool {
+        activeStylePreset != nil && comparisonStylePreset != nil
+    }
+
+    /// 当前是否存在至少两套未归档配方可供开启双配方对比。
+    var canUseStyleComparison: Bool {
+        recipes.canUseStyleComparison
+    }
+
     var activeStylePresetThumbnailFileName: String? {
         activeStylePreset?.thumbnailFileName
     }
@@ -574,7 +724,7 @@ final class GenerateModel {
         if isPositivePromptNonEmpty {
             return true
         }
-        if let preset = activeStylePreset {
+        for preset in [activeStylePreset, comparisonStylePreset].compactMap(\.self) {
             if preset.hasPositivePrompt {
                 return true
             }
@@ -722,6 +872,12 @@ final class GenerateModel {
         if baseParams.model.supportsAutoTextRendering && !baseParams.autoTextRendering {
             return true
         }
+        if baseParams.qualityTagPreset.resolved(for: baseParams.model) != .standard {
+            return true
+        }
+        if !baseParams.model.isV5Medium && baseParams.ucPreset != .heavy {
+            return true
+        }
         if !baseParams.model.isV5Family {
             if baseParams.noiseSchedule != .karras
                 || baseParams.dynamicThresholding
@@ -748,7 +904,8 @@ final class GenerateModel {
             if !preset.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 snapshot.negativePrompt = PromptTagHelper.mergePrompts(
                     snapshot.negativePrompt,
-                    with: preset.negativePrompt
+                    with: preset.negativePrompt,
+                    placingAdditionFirst: false
                 )
             }
         }
@@ -885,7 +1042,11 @@ final class GenerateModel {
     }
 
     /// 将选入的归一化图片预填至参考图草稿并打开半屏参考图面板。
-    func stagePickedReferenceImage(_ normalizedData: Data, mode: ReferenceMode? = nil) {
+    func stagePickedReferenceImage(
+        _ normalizedData: Data,
+        mode: ReferenceMode? = nil,
+        preciseCategory: DirectorReference.BaseCategory = .characterAndStyle
+    ) {
         let allowed = supportedReferenceModes
         guard !allowed.isEmpty else {
             actionAlertMessage = String(localized: "当前服务不支持参考图")
@@ -907,7 +1068,7 @@ final class GenerateModel {
         case .character:
             let item = PreciseReferenceItem(
                 sourceImageData: normalizedData,
-                category: .characterAndStyle
+                category: preciseCategory
             )
             if nextDraft.preciseItems.count < DirectorReference.maxCount {
                 nextDraft.preciseItems.append(item)
@@ -921,6 +1082,37 @@ final class GenerateModel {
         }
         applyReferenceDraft(nextDraft)
         activeSheet = .references
+    }
+
+    /// 用参考图复刻同款画风：优先挂载风格参考（V4.5 Vibe / V5 精准画风参考），默认不自动混入原图画师词；
+    /// 仅当用户显式开启 `includeArtistTags` 时，才将原图提取出的画师标签前置并入当前正向提示词。
+    func replicateStyleFromReferenceImage(
+        _ imageData: Data,
+        mode: ReferenceMode? = nil,
+        sourcePrompt: String?,
+        includeArtistTags: Bool
+    ) {
+        let preferredMode: ReferenceMode =
+            if let mode {
+                mode
+            } else if supportsVibeTransferForActiveContext {
+                .vibe
+            } else if supportsDirectorReferencesForActiveContext {
+                .character
+            } else {
+                .img2img
+            }
+        let preciseCategory: DirectorReference.BaseCategory = (mode == nil) ? .style : .characterAndStyle
+        stagePickedReferenceImage(imageData, mode: preferredMode, preciseCategory: preciseCategory)
+
+        guard includeArtistTags, let sourcePrompt else { return }
+        let artistTags = PromptTagHelper.extractArtistTags(from: sourcePrompt)
+        guard !artistTags.isEmpty else { return }
+        positivePrompt = PromptTagHelper.mergePrompts(
+            positivePrompt,
+            with: artistTags.joined(separator: ", "),
+            placingAdditionFirst: true
+        )
     }
 
     /// 将导入的官方 `reference_images.zip` 条目追加至精准参考列表（上限 16 张）并生效。
@@ -976,27 +1168,28 @@ final class GenerateModel {
     }
 
     func selectStylePreset(_ id: UUID?) {
+        if let id,
+            let target = stylePresets.first(where: { $0.id == id }),
+            target.isArchived
+        {
+            return
+        }
         activeStylePresetID = id
+        if id != nil, comparisonStylePresetID == id {
+            comparisonStylePresetID = nil
+        }
     }
 
     func clearStylePreset() {
         activeStylePresetID = nil
+        comparisonStylePresetID = nil
     }
 
     func saveStylePreset(_ preset: StylePreset, activate: Bool = false) {
-        let removedCandidates: [String]
-        if let index = stylePresets.firstIndex(where: { $0.id == preset.id }) {
-            removedCandidates = stylePresets[index].referencedRecipeImageFileNames
-            stylePresets[index] = preset
-        } else {
-            removedCandidates = []
-            stylePresets.insert(preset, at: 0)
-        }
-        stylePresetStore.saveAll(stylePresets)
-        if activate {
+        recipes.saveStylePreset(preset)
+        if activate && !preset.isArchived {
             activeStylePresetID = preset.id
         }
-        cleanupOrphanedRecipeImages(candidates: removedCandidates)
     }
 
     /// 调整配方的自定义排列顺序并立即持久化至 `StylePresetStore`（供整理态 `.onMove` 拖拽调序调用）。
@@ -1005,184 +1198,66 @@ final class GenerateModel {
         fromOffsets source: IndexSet,
         toOffset destination: Int
     ) {
-        guard !source.isEmpty, stylePresets.count > 1 else { return }
-        if let currentVisibleOrder, currentVisibleOrder.count == stylePresets.count {
-            let presetsByID = Dictionary(uniqueKeysWithValues: stylePresets.map { ($0.id, $0) })
-            let aligned = currentVisibleOrder.compactMap { presetsByID[$0] }
-            if aligned.count == stylePresets.count {
-                stylePresets = aligned
-            }
-        }
-        stylePresets.move(fromOffsets: source, toOffset: destination)
-        stylePresetStore.saveAll(stylePresets)
+        recipes.moveStylePresets(
+            currentVisibleOrder: currentVisibleOrder,
+            fromOffsets: source,
+            toOffset: destination
+        )
     }
 
     /// 统一保存画风配方草稿：将新选取的示例图与 Vibe 参考图写入独立 `recipeImageFiles` 目录，并在编辑替换后清理孤立文件。
     @discardableResult
     func saveStylePreset(draft: StylePresetDraft, activate: Bool? = nil) -> StylePreset? {
-        var resolvedCoverFileName = draft.coverImageFileName
-        var didMaterializeGalleryCover = false
-        var resolvedAttachments: [StylePresetVibeAttachment] = []
-        var newlyWrittenFileNames: [String] = []
-
-        if let coverData = draft.coverImageData, !coverData.isEmpty {
-            let coverFileName = Self.makeRecipeCoverFileName(for: coverData)
-            do {
-                try recipeImageFiles.saveImageData(coverData, fileName: coverFileName)
-                newlyWrittenFileNames.append(coverFileName)
-                resolvedCoverFileName = coverFileName
-            } catch {
-                Log.storage.error("保存配方示例图失败: \(String(describing: error))")
-                actionAlertMessage = String(localized: "保存配方示例图失败，请稍后重试")
-                return nil
-            }
-        } else if resolvedCoverFileName == nil,
-            let galleryThumbName = draft.thumbnailFileName,
-            !galleryThumbName.isEmpty,
-            let copiedGalleryData = try? imageFiles.loadImageData(fileName: galleryThumbName),
-            !copiedGalleryData.isEmpty
-        {
-            // 图库存配方时将封面独立复制到 recipeImageFiles，避免后续清空图库导致配方封面悬挂失效
-            let coverFileName = Self.makeRecipeCoverFileName(for: copiedGalleryData)
-            do {
-                try recipeImageFiles.saveImageData(copiedGalleryData, fileName: coverFileName)
-                newlyWrittenFileNames.append(coverFileName)
-                resolvedCoverFileName = coverFileName
-                didMaterializeGalleryCover = true
-            } catch {
-                Log.storage.error("复制图库封面至配方目录失败: \(String(describing: error))")
-            }
+        guard let preset = recipes.saveStylePreset(draft: draft) else {
+            return nil
         }
-
-        for item in draft.vibeItems.prefix(StylePresetDraft.maxVibeAttachmentCount) {
-            var resolvedImageFileName = item.existingFileName ?? ""
-            if let data = item.imageData, !data.isEmpty {
-                let fileName = Self.makeRecipeVibeFileName(for: data)
-                do {
-                    try recipeImageFiles.saveImageData(data, fileName: fileName)
-                    newlyWrittenFileNames.append(fileName)
-                    resolvedImageFileName = fileName
-                } catch {
-                    Log.storage.error("保存配方 Vibe 参考图失败: \(String(describing: error))")
-                    for written in newlyWrittenFileNames {
-                        try? recipeImageFiles.deleteImage(fileName: written)
-                    }
-                    actionAlertMessage = String(localized: "保存配方参考图失败，请稍后重试")
-                    return nil
-                }
-            }
-
-            var resolvedPreencodedFileName = item.existingPreencodedFileName
-            var resolvedModelKeys = item.preencodedModelKeys
-            var resolvedSignatures = item.preencodedSignatures
-            if let preencodedFile = item.preencodedFile, !preencodedFile.supportedModelKeys.isEmpty {
-                do {
-                    let encodedJSON = try VibeTransferDocument.single(preencodedFile).encode()
-                    let preencodedName = Self.makeRecipeVibePreencodedFileName(for: item.id)
-                    try recipeImageFiles.saveImageData(encodedJSON, fileName: preencodedName)
-                    newlyWrittenFileNames.append(preencodedName)
-                    resolvedPreencodedFileName = preencodedName
-                    resolvedModelKeys = preencodedFile.supportedModelKeys
-                    resolvedSignatures = preencodedFile.supportedEncodingSignatures
-                } catch {
-                    Log.storage.error("保存配方预编码 Vibe 文件失败: \(String(describing: error))")
-                    for written in newlyWrittenFileNames {
-                        try? recipeImageFiles.deleteImage(fileName: written)
-                    }
-                    actionAlertMessage = String(localized: "保存配方预编码文件失败，请稍后重试")
-                    return nil
-                }
-            } else if let existingPreencodedName = resolvedPreencodedFileName,
-                resolvedSignatures == nil,
-                let raw = try? recipeImageFiles.loadImageData(fileName: existingPreencodedName),
-                let doc = try? VibeTransferDocument.decode(from: raw),
-                let file = doc.files.first
-            {
-                resolvedModelKeys = file.supportedModelKeys
-                resolvedSignatures = file.supportedEncodingSignatures
-            }
-
-            let hasImage = !resolvedImageFileName.isEmpty
-            let hasPreencoded = resolvedPreencodedFileName != nil
-            guard hasImage || hasPreencoded else { continue }
-
-            resolvedAttachments.append(
-                StylePresetVibeAttachment(
-                    id: item.id,
-                    imageFileName: resolvedImageFileName,
-                    strength: item.strength,
-                    informationExtracted: item.informationExtracted,
-                    displayName: item.displayName,
-                    preencodedFileName: resolvedPreencodedFileName,
-                    preencodedModelKeys: resolvedModelKeys,
-                    preencodedSignatures: resolvedSignatures,
-                    isEncodingOnly: item.isEncodingOnly
-                )
-            )
+        if (activate ?? draft.activateAfterSave) && !preset.isArchived {
+            activeStylePresetID = preset.id
         }
-
-        let preset = draft.toPreset(
-            vibeAttachments: resolvedAttachments,
-            coverImageFileName: resolvedCoverFileName,
-            clearLegacyThumbnail: didMaterializeGalleryCover
-        )
-        saveStylePreset(preset, activate: activate ?? draft.activateAfterSave)
         return preset
     }
 
     func deleteStylePreset(id: UUID) {
-        let removedCandidates =
-            stylePresets
-            .filter { $0.id == id }
-            .flatMap(\.referencedRecipeImageFileNames)
-        stylePresets.removeAll { $0.id == id }
-        if activeStylePresetID == id {
-            activeStylePresetID = nil
-        }
-        stylePresetStore.saveAll(stylePresets)
-        cleanupOrphanedRecipeImages(candidates: removedCandidates)
+        recipes.deleteStylePreset(id: id)
     }
 
-    private func cleanupOrphanedRecipeImages(candidates: [String]) {
-        guard !candidates.isEmpty else { return }
-        let referenced = Set(stylePresets.flatMap(\.referencedRecipeImageFileNames))
-        let orphans = Array(Set(candidates)).filter { !referenced.contains($0) }
-        guard !orphans.isEmpty else { return }
-        for fileName in orphans {
-            do {
-                try recipeImageFiles.deleteImage(fileName: fileName)
-            } catch {
-                Log.storage.error("清理孤立配方图片失败: \(String(describing: error))")
-            }
-        }
-        GalleryImagePipeline.removeCachedImages(for: orphans, imageFiles: recipeImageFiles)
-        referenceCanvas.pruneRecipeVibeCache(removingFileNames: Set(orphans))
+    /// 可撤销删除一个或多个配方：立即从列表移除并保存索引，暂留磁盘图片文件直至撤销窗口到期或显式提交。
+    func deleteStylePresetsWithUndo(
+        ids: Set<UUID>,
+        autoCommitDelay: Duration? = .seconds(5)
+    ) {
+        recipes.deleteStylePresetsWithUndo(
+            ids: ids,
+            previousActiveStylePresetID: activeStylePresetID,
+            previousComparisonStylePresetID: comparisonStylePresetID,
+            autoCommitDelay: autoCommitDelay
+        )
     }
 
-    private static func makeRecipeCoverFileName(for data: Data) -> String {
-        let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
-        let ext = isPNG ? "png" : "jpg"
-        return "recipe-cover-\(UUID().uuidString.lowercased()).\(ext)"
+    /// 撤销最近一次配方删除：按原顺序精确恢复配方与激活态，关联封面与 Vibe 文件完好保留。
+    @discardableResult
+    func undoPendingRecipeDeletion() -> Bool {
+        recipes.undoPendingRecipeDeletion()
     }
 
-    private static func makeRecipeVibeFileName(for data: Data) -> String {
-        let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
-        let ext = isPNG ? "png" : "jpg"
-        return "recipe-vibe-\(UUID().uuidString.lowercased()).\(ext)"
-    }
-
-    private static func makeRecipeVibePreencodedFileName(for id: UUID) -> String {
-        ReferenceAndCanvasModel.makeRecipeVibePreencodedFileName(for: id)
+    /// 提交待撤销的配方删除，正式清理不再被引用的封面图、Vibe 磁盘文件及图库配方归属标签（不影响已生成图片）。
+    func commitPendingRecipeDeletion() {
+        recipes.commitPendingRecipeDeletion()
     }
 
     func resolvedParamsForGeneration() -> ImageGenerationParams {
+        resolvedParamsForGeneration(applying: activeStylePreset)
+    }
+
+    func resolvedParamsForGeneration(applying preset: StylePreset?) -> ImageGenerationParams {
         var snapshot = params
-        if let preset = activeStylePreset {
+        if let preset {
             snapshot.prompt = PromptTagHelper.mergePrompts(snapshot.prompt, with: preset.positivePrompt)
             if !preset.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 snapshot.negativePrompt = PromptTagHelper.mergePrompts(
                     snapshot.negativePrompt,
-                    with: preset.negativePrompt
+                    with: preset.negativePrompt,
+                    placingAdditionFirst: false
                 )
             }
         }
@@ -1310,6 +1385,11 @@ final class GenerateModel {
                 return
             }
             phase = .completed(images: images, selectedIndex: index)
+        case .completedComparison(let result, let currentIndex):
+            guard (0..<2).contains(index), currentIndex != index else {
+                return
+            }
+            phase = .completedComparison(result: result, selectedIndex: index)
         }
     }
 
@@ -1318,11 +1398,15 @@ final class GenerateModel {
     }
 
     func cycleCompletedImage() {
-        guard case .completed(let images, let selectedIndex) = phase, images.count > 1 else {
+        switch phase {
+        case .completed(let images, let selectedIndex) where images.count > 1:
+            let next = (selectedIndex + 1) % images.count
+            phase = .completed(images: images, selectedIndex: next)
+        case .completedComparison(let result, let selectedIndex):
+            phase = .completedComparison(result: result, selectedIndex: selectedIndex == 0 ? 1 : 0)
+        default:
             return
         }
-        let next = (selectedIndex + 1) % images.count
-        phase = .completed(images: images, selectedIndex: next)
     }
 
     /// 从当前已完成批次（或生成中已产出数组）移除指定下标图片并同步修正 `selectedIndex` 与 `completedImageDimensions`；
@@ -1355,6 +1439,25 @@ final class GenerateModel {
             previousCompletedPhase = nextPhase
             previousCompletedDimensions = completedImageDimensions
             phase = nextPhase
+        case .completedComparison(let result, _):
+            var images = result.images
+            guard images.indices.contains(index) else { return }
+            images.remove(at: index)
+            if completedImageDimensions.indices.contains(index) {
+                completedImageDimensions.remove(at: index)
+            }
+            if images.isEmpty {
+                completedImageDimensions = []
+                previousCompletedPhase = nil
+                previousCompletedDimensions = []
+                isLightboxPresented = false
+                phase = .idle
+                return
+            }
+            let nextPhase = GenerationPhase.completed(images: images, selectedIndex: 0)
+            previousCompletedPhase = nextPhase
+            previousCompletedDimensions = completedImageDimensions
+            phase = nextPhase
         case .generating(var batch):
             guard batch.completedImages.indices.contains(index) else { return }
             batch.completedImages.remove(at: index)
@@ -1381,113 +1484,158 @@ final class GenerateModel {
         }
     }
 
-    func startGeneration() {
-        guard !phase.isGenerating else { return }
-        cancelMagicPrompt()
-
-        let service: any ImageService
-        do {
-            service = try settings.makeActiveImageService()
-        } catch {
-            if error == .missingToken {
-                onRequireOnboarding?()
-            }
-            errorState = .from(error)
-            return
-        }
-
-        params.outputFormat = settings.defaultOutputFormat
-        let requestSnapshot = resolvedParamsForGeneration()
-        let stylePresetPrompt = activeStylePreset?.positivePrompt
-        let recipeVibeAttachments = activeStylePreset?.vibeAttachments ?? []
-
-        if service.supportsVibeTransfer,
-            hasIncompatibleEncodingOnlyVibes(
-                for: requestSnapshot.model,
-                recipeAttachments: recipeVibeAttachments
-            )
-        {
-            actionAlertMessage = String(localized: "当前预编码风格参考不支持所选模型，请切换对应模型后再生成")
-            return
-        }
-
-        if case .completed = phase {
-            previousCompletedPhase = phase
-            previousCompletedDimensions = completedImageDimensions
-        }
-        completedImageDimensions = []
-        errorState = nil
-
-        let batchSeedMode = activeSeedMode
-        let batchStartsAtBaseSeed = pendingFreshManualSeed
-        let totalCount = max(1, requestSnapshot.sampleCount)
-        let useStreaming = settings.streamingEnabled
-
-        phase = .generating(
-            BatchGenerationState(
-                totalCount: totalCount,
-                completedImages: [],
-                previewData: nil,
-                completedSteps: 0,
-                selectedIndex: 0
-            )
+    /// 记录从画布/灯箱刚删除的成图，使单图删空自动关闭灯箱后依然能在主画布上呈现 5 秒可撤销入口。
+    func recordStageImageDeletion(
+        image: GeneratedImage,
+        index: Int,
+        hadGalleryRecord: Bool,
+        autoClearDelay: Duration? = .seconds(5)
+    ) {
+        pendingStageDeletionClearTask?.cancel()
+        pendingStageImageDeletion = PendingStageImageDeletion(
+            image: image,
+            index: index,
+            galleryRecordID: image.galleryRecordID,
+            hadGalleryRecord: hadGalleryRecord
         )
-
-        generationTask?.cancel()
-        let runToken = UUID()
-        activeGenerationToken = runToken
-        backgroundGuard.begin(name: "NovelNative.GenerateImage")
-        generationTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.activeGenerationToken == runToken {
-                    self.clearActiveRecoveryMetadata()
-                    self.backgroundGuard.end()
-                    self.activeGenerationToken = nil
-                }
+        if let autoClearDelay {
+            pendingStageDeletionClearTask = Task { [weak self] in
+                try? await Task.sleep(for: autoClearDelay)
+                guard !Task.isCancelled, let self else { return }
+                self.pendingStageImageDeletion = nil
+                self.pendingStageDeletionClearTask = nil
             }
-            await self.executeGeneration(
-                service: service,
-                initialParams: requestSnapshot,
-                seedMode: batchSeedMode,
-                startAtBaseSeed: batchStartsAtBaseSeed,
-                stylePresetPrompt: stylePresetPrompt,
-                recipeVibeAttachments: recipeVibeAttachments,
-                useStreaming: useStreaming
-            )
         }
     }
 
-    func stopGeneration() {
-        let partialImages: [GeneratedImage]
-        let currentSelectedIndex: Int
-        if case .generating(let batch) = phase {
-            partialImages = batch.completedImages
-            currentSelectedIndex = batch.selectedIndex
-        } else {
-            partialImages = []
-            currentSelectedIndex = 0
+    /// 撤销最近一次画布/灯箱删图：同时恢复图库记录（若存在）与画布位置。
+    @discardableResult
+    func undoPendingStageImageDeletion(gallery: GalleryModel?) -> Bool {
+        guard let deleted = pendingStageImageDeletion else { return false }
+        pendingStageDeletionClearTask?.cancel()
+        pendingStageDeletionClearTask = nil
+        pendingStageImageDeletion = nil
+
+        if deleted.hadGalleryRecord {
+            _ = gallery?.undoPendingDeletion()
+        } else if let recordID = deleted.galleryRecordID, let gallery {
+            let stillInFlight = gallery.uncancelPendingIngest(recordID: recordID)
+            if !stillInFlight && gallery.record(for: recordID) == nil {
+                let dims = DataImageView.pixelDimensions(from: deleted.image.data) ?? baseParams.resolution.dimensions
+                emitProducedImages(
+                    [deleted.image],
+                    usedParams: params,
+                    stylePresetID: activeStylePreset?.id,
+                    stylePresetName: activeStylePreset?.name,
+                    stylePresetPrompt: activeStylePreset?.positivePrompt,
+                    resolvedDimensions: [dims]
+                )
+            }
         }
+        restoreCompletedImage(deleted.image, at: deleted.index)
+        return true
+    }
 
-        activeGenerationToken = nil
-        generationTask?.cancel()
-        generationTask = nil
-        clearActiveRecoveryMetadata()
-        backgroundGuard.end()
+    /// 手动关闭或提交最近一次画布/灯箱删图撤销横幅。
+    func dismissPendingStageImageDeletion(gallery: GalleryModel?) {
+        pendingStageDeletionClearTask?.cancel()
+        pendingStageDeletionClearTask = nil
+        pendingStageImageDeletion = nil
+        gallery?.commitPendingDeletion()
+    }
 
-        if !partialImages.isEmpty {
-            let safeIndex = min(max(currentSelectedIndex, 0), partialImages.count - 1)
-            let completed = GenerationPhase.completed(images: partialImages, selectedIndex: safeIndex)
-            previousCompletedPhase = completed
+    /// 将刚从画布灯箱移除的成图按原位置插回当前阶段并重新聚焦（供灯箱删除撤销联动使用）。
+    func restoreCompletedImage(_ image: GeneratedImage, at index: Int) {
+        let dims = DataImageView.pixelDimensions(from: image.data) ?? baseParams.resolution.dimensions
+        switch phase {
+        case .idle:
+            completedImageDimensions = [dims]
+            let restored = GenerationPhase.completed(images: [image], selectedIndex: 0)
+            previousCompletedPhase = restored
+            previousCompletedDimensions = [dims]
+            phase = restored
+        case .completed(var images, _):
+            let targetIndex = min(max(0, index), images.count)
+            images.insert(image, at: targetIndex)
+            let dimIndex = min(targetIndex, completedImageDimensions.count)
+            completedImageDimensions.insert(dims, at: dimIndex)
+            let restored = GenerationPhase.completed(images: images, selectedIndex: targetIndex)
+            previousCompletedPhase = restored
             previousCompletedDimensions = completedImageDimensions
-            phase = completed
-        } else if let previousCompletedPhase {
-            completedImageDimensions = previousCompletedDimensions
-            phase = previousCompletedPhase
-        } else {
-            completedImageDimensions = []
-            phase = .idle
+            phase = restored
+        case .completedComparison(let result, _):
+            var images = result.images
+            let targetIndex = min(max(0, index), images.count)
+            images.insert(image, at: targetIndex)
+            let dimIndex = min(targetIndex, completedImageDimensions.count)
+            completedImageDimensions.insert(dims, at: dimIndex)
+            let restored = GenerationPhase.completed(images: images, selectedIndex: targetIndex)
+            previousCompletedPhase = restored
+            previousCompletedDimensions = completedImageDimensions
+            phase = restored
+        case .generating(var batch):
+            let targetIndex = min(max(0, index), batch.completedImages.count)
+            batch.completedImages.insert(image, at: targetIndex)
+            let dimIndex = min(targetIndex, completedImageDimensions.count)
+            completedImageDimensions.insert(dims, at: dimIndex)
+            batch.totalCount = max(batch.totalCount + 1, batch.completedImages.count)
+            batch.selectedIndex = targetIndex
+            phase = .generating(batch)
         }
+    }
+
+    func startGeneration() {
+        enqueueAndStartGeneration()
+    }
+
+    func stopGeneration() {
+        stopAllQueuedAndActiveGeneration()
+    }
+
+    /// 将参数快照应用到当前工作台，保留提示词、多角色、种子、参考图与画风配方，并按需调整精准参考对目标模型的映射。
+    func applyParameterSnapshot(_ snapshot: GenerationParameterSnapshot) {
+        var next = snapshot.applying(to: baseParams)
+        if !referenceDraft.preciseItems.isEmpty {
+            next.directorReferences = referenceDraft.preciseItems
+                .prefix(DirectorReference.maxCount)
+                .map { $0.toDirectorReference(for: next.model) }
+        }
+        baseParams = next
+    }
+
+    func replaceParameterPresets(_ presets: [GenerationParameterPreset]) {
+        parameterPresets = presets
+        parameterStore.savePresets(presets)
+    }
+
+    private func persistLastParametersIfNeeded() {
+        let snapshot = GenerationParameterSnapshot(from: baseParams)
+        guard snapshot != lastPersistedParameterSnapshot else { return }
+        guard parameterPersistDebounce > .zero else {
+            flushPendingParameterPersistence()
+            return
+        }
+        // 300ms 防抖写入 UserDefaults，避免拖动步数/引导系数滑杆时 120Hz 同步编码落盘
+        parameterPersistTask?.cancel()
+        let debounce = parameterPersistDebounce
+        parameterPersistTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: debounce)
+            } catch {
+                return
+            }
+            self?.flushPendingParameterPersistence()
+        }
+    }
+
+    /// 立即落盘尚未写入的参数快照（退入后台、发起生图或测试断言前调用）。
+    func flushPendingParameterPersistence() {
+        parameterPersistTask?.cancel()
+        parameterPersistTask = nil
+        let snapshot = GenerationParameterSnapshot(from: baseParams)
+        guard snapshot != lastPersistedParameterSnapshot else { return }
+        lastPersistedParameterSnapshot = snapshot
+        parameterStore.saveLastParameters(snapshot)
     }
 
     func resetParameters() {
@@ -1503,10 +1651,12 @@ final class GenerateModel {
             outputFormat: settings.defaultOutputFormat,
             characterPrompts: preservedCharacters
         )
+        flushPendingParameterPersistence()
     }
 
     func applyGallerySnapshot(_ snapshot: GalleryGenerationSnapshot) {
         activeStylePresetID = nil
+        comparisonStylePresetID = nil
         pendingFreshManualSeed = false
         params = snapshot.toImageGenerationParams(outputFormat: settings.defaultOutputFormat)
         if baseParams.seed != nil {
@@ -1517,10 +1667,15 @@ final class GenerateModel {
         activeSheet = nil
     }
 
-    func applyImportedMetadata(_ metadata: NovelImageMetadata) {
+    func applyImportedMetadata(_ metadata: NovelImageMetadata, includeArtistTags: Bool = true) {
         activeStylePresetID = nil
+        comparisonStylePresetID = nil
         pendingFreshManualSeed = false
-        params = metadata.toImageGenerationParams(outputFormat: settings.defaultOutputFormat)
+        var importedParams = metadata.toImageGenerationParams(outputFormat: settings.defaultOutputFormat)
+        if !includeArtistTags {
+            importedParams.prompt = PromptTagHelper.strippingArtistTags(from: importedParams.prompt)
+        }
+        params = importedParams
         if baseParams.seed != nil {
             activeSeedMode = .locked
         }
@@ -1553,6 +1708,7 @@ final class GenerateModel {
     ) {
         if let snapshot {
             activeStylePresetID = nil
+            comparisonStylePresetID = nil
             pendingFreshManualSeed = false
             params = snapshot.toImageGenerationParams(outputFormat: settings.defaultOutputFormat)
             if baseParams.seed != nil {
@@ -1584,24 +1740,34 @@ final class GenerateModel {
         settings.catalogPacks.cooccurrencePackStatus
     }
 
-    /// 正向提示词刚输入完逗号、末尾词节为空且尚未安装共现预测包时，在键盘栏展示轻量下载入口。
+    /// 正向提示词光标所在词节为空、存在其他已完成词条且尚未安装共现预测包时，在键盘栏展示轻量下载入口。
     var showsCooccurrenceDownloadOffer: Bool {
         guard activePromptSegment == .positive else { return false }
         guard !settings.catalogPacks.cooccurrencePackStatus.isInstalled else { return false }
-        let fragment = PromptTagHelper.currentTrailingFragment(in: activePromptText)
+        _ = promptAssistant.isEligibleForCooccurrencePrediction
+        let cursorOffset =
+            promptEditorMode == .tags
+            ? nil
+            : promptSelectionTracker.cursorOffset(in: activePromptText)
+        let fragment = PromptTagHelper.activeFragment(in: activePromptText, cursorOffset: cursorOffset)
         guard fragment.isEmpty else { return false }
-        return !PromptTagHelper.completedLeadingTokens(in: activePromptText).isEmpty
+        return !PromptTagHelper.completedContextTokens(in: activePromptText, cursorOffset: cursorOffset).isEmpty
     }
 
     func handleCooccurrenceOfferTap() {
         promptAssistant.handleCooccurrenceOfferTap()
     }
 
-    func scheduleTagSuggestions(for fullPrompt: String, debounceMilliseconds: Int = 60) {
+    func scheduleTagSuggestions(
+        for fullPrompt: String,
+        cursorOffset: Int? = nil,
+        debounceMilliseconds: Int = 60
+    ) {
         promptAssistant.scheduleTagSuggestions(
             for: fullPrompt,
             segment: activePromptSegment,
             model: params.model,
+            cursorOffset: cursorOffset,
             debounceMilliseconds: debounceMilliseconds
         )
     }
@@ -1630,28 +1796,52 @@ final class GenerateModel {
         }
         activePromptText = (base.isEmpty ? "" : "\(base), ") + tag + ", "
         tagDraft = ""
-        scheduleTagSuggestions(for: tagDraftContext, debounceMilliseconds: 0)
+        scheduleTagSuggestions(for: tagDraftContext, cursorOffset: nil, debounceMilliseconds: 0)
     }
 
     func applyTagSuggestion(_ suggestion: TagSuggestion) {
+        let cursorOffset =
+            promptEditorMode == .tags
+            ? nil
+            : promptSelectionTracker.cursorOffset(in: activePromptText)
+        applyTagSuggestion(suggestion, at: cursorOffset)
+    }
+
+    func applyTagSuggestion(_ suggestion: TagSuggestion, at cursorOffset: Int?) {
         if promptEditorMode == .tags {
             commitTagDraft(suggestion.insertionTag)
             return
         }
-        let updated = PromptTagHelper.replacingTrailingFragment(
-            in: activePromptText,
-            with: suggestion.insertionTag
+        let replacement = PromptTagHelper.applySuggestion(
+            suggestion.insertionTag,
+            to: activePromptText,
+            cursorOffset: cursorOffset
         )
-        activePromptText = updated
-        scheduleTagSuggestions(for: updated, debounceMilliseconds: 0)
+        let targetSelection = replacement.cursorOffset..<replacement.cursorOffset
+        activePromptText = replacement.text
+        promptSelectionTracker.setCharacterOffsets(targetSelection, in: replacement.text)
+        pendingPromptSelection = targetSelection
+        scheduleTagSuggestions(
+            for: replacement.text,
+            cursorOffset: replacement.cursorOffset,
+            debounceMilliseconds: 0
+        )
     }
 
-    func adjustActivePromptWeight(strengthen: Bool) {
-        activePromptText = PromptTagHelper.adjustingTrailingTokenWeight(
-            in: activePromptText,
-            strengthen: strengthen,
-            style: .numeric(allowsNegative: true)
-        )
+    @discardableResult
+    func adjustActivePromptWeight(strengthen: Bool, selection: Range<Int>? = nil) -> Range<Int>? {
+        guard
+            let result = PromptTagHelper.adjustingTokenWeight(
+                in: activePromptText,
+                selection: selection,
+                strengthen: strengthen,
+                style: promptWeightStyle
+            )
+        else {
+            return nil
+        }
+        activePromptText = result.text
+        return result.selection
     }
 
     /// 当前模型对应的权重写法。
@@ -1698,6 +1888,8 @@ final class GenerateModel {
 
     func clearActivePrompt() {
         promptAssistant.clearSuggestions()
+        promptSelectionTracker.clear()
+        pendingPromptSelection = nil
         activePromptText = ""
     }
 
@@ -1707,9 +1899,10 @@ final class GenerateModel {
         let changed = formatted != activePromptText
         if changed {
             activePromptText = formatted
+            promptSelectionTracker.clear()
         }
         let suggestionSource = promptEditorMode == .tags ? tagDraftContext : formatted
-        scheduleTagSuggestions(for: suggestionSource, debounceMilliseconds: 0)
+        scheduleTagSuggestions(for: suggestionSource, cursorOffset: nil, debounceMilliseconds: 0)
         return changed
     }
 
@@ -1723,6 +1916,10 @@ final class GenerateModel {
 
     var canUndoMagicPrompt: Bool {
         promptAssistant.canUndoMagicPrompt(for: activePromptSegment)
+    }
+
+    var magicPromptPreviousText: String? {
+        promptAssistant.magicPromptState.previousText(for: activePromptSegment)
     }
 
     func runMagicPrompt(action: LLMPromptAction) {
@@ -1831,7 +2028,14 @@ final class GenerateModel {
         }
     }
 
-    func acceptProducedImages(_ images: [GeneratedImage], usedParams: ImageGenerationParams) {
+    func acceptProducedImages(
+        _ images: [GeneratedImage],
+        usedParams: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
+        stylePresetPrompt: String? = nil,
+        overrideStylePresetPrompt: Bool = false
+    ) {
         guard !images.isEmpty else {
             errorState = .general(message: APIErrorMessage.message(for: .invalidResponse))
             restorePhaseAfterFailure()
@@ -1853,8 +2057,22 @@ final class GenerateModel {
         previousCompletedPhase = completed
         previousCompletedDimensions = resolvedDims
         completedImageDimensions = resolvedDims
+        liveStream.clearPreviewPayload()
         phase = completed
         completionFeedbackCount += 1
+        let resolvedStylePresetID = overrideStylePresetPrompt ? stylePresetID : activeStylePreset?.id
+        let resolvedStylePresetName = overrideStylePresetPrompt ? stylePresetName : activeStylePreset?.name
+        let resolvedStylePresetPrompt =
+            overrideStylePresetPrompt ? stylePresetPrompt : activeStylePreset?.positivePrompt
+        let emission = ProducedArtworkEmission(
+            images: taggedImages,
+            usedParams: usedParams,
+            stylePresetID: resolvedStylePresetID,
+            stylePresetName: resolvedStylePresetName,
+            stylePresetPrompt: resolvedStylePresetPrompt,
+            resolvedDimensions: resolvedDims
+        )
+        onArtworkEmitted?(emission)
         onImagesProduced?(taggedImages, usedParams)
         if settings.supportsSubscriptionForActiveProfile {
             Task {
@@ -1864,6 +2082,7 @@ final class GenerateModel {
     }
 
     func restorePhaseAfterFailure() {
+        liveStream.reset()
         if let previousCompletedPhase {
             completedImageDimensions = previousCompletedDimensions
             phase = previousCompletedPhase
@@ -1873,18 +2092,42 @@ final class GenerateModel {
         }
     }
 
+    func emitProducedImages(
+        _ images: [GeneratedImage],
+        usedParams: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
+        stylePresetPrompt: String?,
+        resolvedDimensions: [(width: Int, height: Int)]? = nil
+    ) {
+        let emission = ProducedArtworkEmission(
+            images: images,
+            usedParams: usedParams,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
+            stylePresetPrompt: stylePresetPrompt,
+            resolvedDimensions: resolvedDimensions
+        )
+        onArtworkEmitted?(emission)
+        onImagesProduced?(images, usedParams)
+    }
+
     func enterProcessingPhase() {
         if case .completed = phase {
+            previousCompletedPhase = phase
+            previousCompletedDimensions = completedImageDimensions
+        } else if case .completedComparison = phase {
             previousCompletedPhase = phase
             previousCompletedDimensions = completedImageDimensions
         }
         let previewData = phase.selectedImage?.data
         errorState = nil
+        liveStream.beginBatch(initialSlotIndex: 0, initialPreviewData: previewData, completedSteps: nil)
         phase = .generating(
             BatchGenerationState(
                 totalCount: 1,
                 completedImages: [],
-                previewData: previewData,
+                previewData: nil,
                 completedSteps: nil,
                 selectedIndex: 0
             )
@@ -1896,8 +2139,8 @@ final class GenerateModel {
         restorePhaseAfterFailure()
     }
 
-    private func syncCoarsePhaseFlags() {
-        let generating = phase.isGenerating
+    func syncCoarsePhaseFlags() {
+        let generating = phase.isGenerating || queue.activeJob != nil
         if isGenerating != generating {
             isGenerating = generating
         }
@@ -2031,7 +2274,11 @@ final class GenerateModel {
         scaleOption: EnhanceScaleOption,
         declaredBlurSigma: Double? = nil
     ) {
-        guard !phase.isGenerating, let selected = phase.selectedImage else { return }
+        guard !isGenerating else {
+            actionAlertMessage = String(localized: "请等待当前队列完成后再执行增强")
+            return
+        }
+        guard let selected = phase.selectedImage else { return }
         let service: any ImageService
         do {
             service = try settings.makeActiveImageService()
@@ -2088,6 +2335,8 @@ final class GenerateModel {
             )
         snapshotParams.resolution = targetResolution
 
+        let stylePresetID = activeStylePreset?.id
+        let stylePresetName = activeStylePreset?.name
         let stylePresetPrompt = activeStylePreset?.positivePrompt
         enterProcessingPhase()
         generationTask?.cancel()
@@ -2123,6 +2372,8 @@ final class GenerateModel {
 
             let recoveryTaskID = self.beginRecoveryTracking(
                 params: enhanceParams,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 isStreaming: false
             )
@@ -2131,6 +2382,7 @@ final class GenerateModel {
                 if self.activeGenerationToken == runToken {
                     self.backgroundGuard.end()
                     self.activeGenerationToken = nil
+                    self.drainPendingQueueAfterProcessingToolIfNeeded()
                 }
             }
             do throws(APIError) {
@@ -2139,7 +2391,14 @@ final class GenerateModel {
                     try await service.generateImages(enhanceParams)
                 }
                 guard !Task.isCancelled else { return }
-                self.acceptProducedImages(output, usedParams: enhanceParams)
+                self.acceptProducedImages(
+                    output,
+                    usedParams: enhanceParams,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
+                    stylePresetPrompt: stylePresetPrompt,
+                    overrideStylePresetPrompt: true
+                )
             } catch {
                 guard !Task.isCancelled else { return }
                 self.reportProcessingError(error)
@@ -2159,8 +2418,22 @@ final class GenerateModel {
         )
     }
 
+    /// 接收本地 Core ML 放大产出的高清图像，作为新成图展示至画布并自动写入图库（不消耗 Anlas）。
+    func acceptLocalUpscaledImage(_ output: LocalUpscaleOutput) {
+        let produced = GeneratedImage(
+            data: output.imageData,
+            seed: currentStageImageSeed.map(Int.init),
+            format: output.format
+        )
+        acceptProducedImages([produced], usedParams: params)
+    }
+
     func upscaleSelectedImage(declaredBlurSigma: Double? = nil) {
-        guard !phase.isGenerating, let selected = phase.selectedImage else { return }
+        guard !isGenerating else {
+            actionAlertMessage = String(localized: "请等待当前队列完成后再执行放大")
+            return
+        }
+        guard let selected = phase.selectedImage else { return }
         let service: any ImageService
         do {
             service = try settings.makeActiveImageService()
@@ -2178,6 +2451,8 @@ final class GenerateModel {
         }
 
         let snapshotParams = params
+        let stylePresetID = activeStylePreset?.id
+        let stylePresetName = activeStylePreset?.name
         let stylePresetPrompt = activeStylePreset?.positivePrompt
         enterProcessingPhase()
         generationTask?.cancel()
@@ -2188,6 +2463,8 @@ final class GenerateModel {
             guard let self else { return }
             let recoveryTaskID = self.beginRecoveryTracking(
                 params: snapshotParams,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 isStreaming: false
             )
@@ -2196,6 +2473,7 @@ final class GenerateModel {
                 if self.activeGenerationToken == runToken {
                     self.backgroundGuard.end()
                     self.activeGenerationToken = nil
+                    self.drainPendingQueueAfterProcessingToolIfNeeded()
                 }
             }
             do throws(APIError) {
@@ -2209,7 +2487,14 @@ final class GenerateModel {
                     try await service.upscaleImage(request)
                 }
                 guard !Task.isCancelled else { return }
-                self.acceptProducedImages(output, usedParams: snapshotParams)
+                self.acceptProducedImages(
+                    output,
+                    usedParams: snapshotParams,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
+                    stylePresetPrompt: stylePresetPrompt,
+                    overrideStylePresetPrompt: true
+                )
             } catch {
                 guard !Task.isCancelled else { return }
                 self.reportProcessingError(error)
@@ -2225,7 +2510,11 @@ final class GenerateModel {
         defry: Int,
         keepBubbles: Bool = false
     ) {
-        guard !phase.isGenerating, let selected = phase.selectedImage else { return }
+        guard !isGenerating else {
+            actionAlertMessage = String(localized: "请等待当前队列完成后再执行精修工具")
+            return
+        }
+        guard let selected = phase.selectedImage else { return }
         let service: any ImageService
         do {
             service = try settings.makeActiveImageService()
@@ -2244,6 +2533,8 @@ final class GenerateModel {
 
         let dims = DataImageView.pixelDimensions(from: selected.data) ?? params.resolution.dimensions
         let snapshotParams = params
+        let stylePresetID = activeStylePreset?.id
+        let stylePresetName = activeStylePreset?.name
         let stylePresetPrompt = activeStylePreset?.positivePrompt
         let effectiveKind: DirectorToolKind = (kind == .declutter && keepBubbles) ? .declutterKeepBubbles : kind
         let request: AugmentImageRequest
@@ -2283,6 +2574,8 @@ final class GenerateModel {
             guard let self else { return }
             let recoveryTaskID = self.beginRecoveryTracking(
                 params: snapshotParams,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 isStreaming: false
             )
@@ -2291,6 +2584,7 @@ final class GenerateModel {
                 if self.activeGenerationToken == runToken {
                     self.backgroundGuard.end()
                     self.activeGenerationToken = nil
+                    self.drainPendingQueueAfterProcessingToolIfNeeded()
                 }
             }
             do throws(APIError) {
@@ -2299,7 +2593,14 @@ final class GenerateModel {
                     try await service.augmentImage(request)
                 }
                 guard !Task.isCancelled else { return }
-                self.acceptProducedImages(output, usedParams: snapshotParams)
+                self.acceptProducedImages(
+                    output,
+                    usedParams: snapshotParams,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
+                    stylePresetPrompt: stylePresetPrompt,
+                    overrideStylePresetPrompt: true
+                )
             } catch {
                 guard !Task.isCancelled else { return }
                 self.reportProcessingError(error)
@@ -2322,12 +2623,16 @@ final class GenerateModel {
     func resolveVibeReferencesIfNeeded(
         service: any ImageService,
         baseParams: ImageGenerationParams,
-        recipeAttachments: [StylePresetVibeAttachment]? = nil
+        recipeAttachments: [StylePresetVibeAttachment]? = nil,
+        manualVibeItemsOverride: [VibeSourceItem]? = nil,
+        hasEnabledPreciseReferencesOverride: Bool? = nil
     ) async throws(APIError) -> [VibeReference] {
         try await referenceCanvas.resolveVibeReferencesIfNeeded(
             service: service,
             baseParams: baseParams,
-            recipeAttachments: recipeAttachments ?? activeStylePreset?.vibeAttachments ?? []
+            recipeAttachments: recipeAttachments ?? activeStylePreset?.vibeAttachments ?? [],
+            manualVibeItemsOverride: manualVibeItemsOverride,
+            hasEnabledPreciseReferencesOverride: hasEnabledPreciseReferencesOverride
         ) { [weak self] attachmentID, fileName, modelKeys, signatures in
             self?.recordPersistedRecipeVibePreencoding(
                 attachmentID: attachmentID,
@@ -2344,23 +2649,12 @@ final class GenerateModel {
         modelKeys: [String],
         signatures: [String]
     ) {
-        var didMutate = false
-        for presetIndex in stylePresets.indices {
-            guard
-                let attachmentIndex = stylePresets[presetIndex].vibeAttachments.firstIndex(where: {
-                    $0.id == attachmentID
-                })
-            else {
-                continue
-            }
-            stylePresets[presetIndex].vibeAttachments[attachmentIndex].preencodedFileName = fileName
-            stylePresets[presetIndex].vibeAttachments[attachmentIndex].preencodedModelKeys = modelKeys
-            stylePresets[presetIndex].vibeAttachments[attachmentIndex].preencodedSignatures = signatures
-            didMutate = true
-        }
-        if didMutate {
-            stylePresetStore.saveAll(stylePresets)
-        }
+        recipes.recordPersistedRecipeVibePreencoding(
+            attachmentID: attachmentID,
+            fileName: fileName,
+            modelKeys: modelKeys,
+            signatures: signatures
+        )
     }
 
     private func reportProcessingError(_ error: APIError) {
@@ -2380,56 +2674,82 @@ final class GenerateModel {
         return copy
     }
 
-    private func beginRecoveryTracking(
+    /// 注册单条后台恢复元数据；`replaceExisting` 为 `true` 时会先清理旧的活跃追踪 ID，并发对比场景传 `false` 以保留多条独立追踪。
+    func beginRecoveryTracking(
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
-        isStreaming: Bool
+        isStreaming: Bool,
+        replaceExisting: Bool = true
     ) -> String {
-        clearActiveRecoveryMetadata()
+        if replaceExisting {
+            clearActiveRecoveryMetadata()
+        }
         let taskID = UUID().uuidString
         let metadata = PendingGenerationMetadata(
             taskID: taskID,
             params: Self.lightweightRecoveryParams(from: params),
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             isStreaming: isStreaming,
             serverID: settings.activeProfile.id
         )
         do {
             try recoveryStore.save(metadata)
-            activeRecoveryTaskID = taskID
+            activeRecoveryTaskIDs.insert(taskID)
         } catch {
             Log.storage.error("写入后台恢复元数据失败: \(String(describing: error))")
         }
         return taskID
     }
 
-    private func clearActiveRecoveryMetadata(matching expectedTaskID: String? = nil) {
+    func clearActiveRecoveryMetadata(matching expectedTaskID: String? = nil) {
         if let expectedTaskID {
             recoveryStore.remove(taskID: expectedTaskID)
-            if activeRecoveryTaskID == expectedTaskID {
-                activeRecoveryTaskID = nil
+            activeRecoveryTaskIDs.remove(expectedTaskID)
+            return
+        }
+        let pendingIDs = activeRecoveryTaskIDs
+        activeRecoveryTaskIDs.removeAll()
+        for taskID in pendingIDs {
+            recoveryStore.remove(taskID: taskID)
+        }
+    }
+
+    func finalizeBatchGeneration(
+        _ images: [GeneratedImage],
+        dimensions: [(width: Int, height: Int)]? = nil,
+        updateStage: Bool = true,
+        clearInpaintState: Bool = true,
+        consumedFocusedContext: FocusedInpaintContext? = nil
+    ) {
+        guard !images.isEmpty else {
+            if updateStage {
+                errorState = .general(message: APIErrorMessage.message(for: .invalidResponse))
+                restorePhaseAfterFailure()
             }
             return
         }
-        guard let taskID = activeRecoveryTaskID else { return }
-        activeRecoveryTaskID = nil
-        recoveryStore.remove(taskID: taskID)
-    }
-
-    private func finalizeBatchGeneration(_ images: [GeneratedImage]) {
-        guard !images.isEmpty else {
-            errorState = .general(message: APIErrorMessage.message(for: .invalidResponse))
-            restorePhaseAfterFailure()
-            return
-        }
         errorState = nil
-        inpaintMaskState = InpaintMaskState()
-        activeFocusedInpaintContext = nil
-        let safeIndex = min(max(phase.selectedPageIndex, 0), images.count - 1)
-        let completed = GenerationPhase.completed(images: images, selectedIndex: safeIndex)
-        previousCompletedPhase = completed
-        previousCompletedDimensions = completedImageDimensions
-        phase = completed
+        if clearInpaintState {
+            inpaintMaskState = InpaintMaskState()
+            if consumedFocusedContext == nil || activeFocusedInpaintContext == consumedFocusedContext {
+                activeFocusedInpaintContext = nil
+            }
+        }
+        if updateStage {
+            if let dimensions {
+                completedImageDimensions = dimensions
+            }
+            liveStream.clearPreviewPayload()
+            let safeIndex = min(max(phase.selectedPageIndex, 0), images.count - 1)
+            let completed = GenerationPhase.completed(images: images, selectedIndex: safeIndex)
+            previousCompletedPhase = completed
+            previousCompletedDimensions = completedImageDimensions
+            phase = completed
+        }
         completionFeedbackCount += 1
         if settings.supportsSubscriptionForActiveProfile {
             Task {
@@ -2438,45 +2758,51 @@ final class GenerateModel {
         }
     }
 
-    private func executeGeneration(
+    func executeGeneration(
         service: any ImageService,
         initialParams: ImageGenerationParams,
         seedMode: SeedMode,
         startAtBaseSeed: Bool,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         recipeVibeAttachments: [StylePresetVibeAttachment],
-        useStreaming: Bool
-    ) async {
+        referenceSnapshot: QueueReferenceSnapshot,
+        focusedInpaintContext: FocusedInpaintContext?,
+        useStreaming: Bool,
+        updatesStageDuringExecution: Bool
+    ) async -> Bool {
         let totalCount = max(1, initialParams.sampleCount)
-        let focusedContext: FocusedInpaintContext? =
-            (initialParams.img2img?.maskData != nil) ? activeFocusedInpaintContext : nil
+        let usedInpaintMask = initialParams.img2img?.maskData != nil
+        let focusedContext: FocusedInpaintContext? = usedInpaintMask ? focusedInpaintContext : nil
 
         do throws(APIError) {
             var resolvedParams = initialParams
-            let hasEnabledDirectorRefs = resolvedParams.directorReferences.contains(where: \.isEnabled)
+            let hasEnabledDirectorRefs =
+                resolvedParams.directorReferences.contains(where: \.isEnabled)
+                || referenceSnapshot.hasEnabledPreciseReferences
             let hasManualVibe =
-                !referenceDraft.vibeItems.isEmpty
+                !referenceSnapshot.manualVibeItems.isEmpty
                 && !hasEnabledDirectorRefs
-                && !referenceDraft.hasEnabledPreciseReferences
             let hasRecipeVibe =
                 !hasManualVibe
                 && resolvedParams.img2img == nil
                 && !hasEnabledDirectorRefs
-                && !referenceDraft.hasEnabledPreciseReferences
                 && !recipeVibeAttachments.isEmpty
 
             if service.supportsVibeTransfer, hasManualVibe || hasRecipeVibe {
                 let encodedVibes = try await resolveVibeReferencesIfNeeded(
                     service: service,
                     baseParams: resolvedParams,
-                    recipeAttachments: recipeVibeAttachments
+                    recipeAttachments: recipeVibeAttachments,
+                    manualVibeItemsOverride: referenceSnapshot.manualVibeItems,
+                    hasEnabledPreciseReferencesOverride: referenceSnapshot.hasEnabledPreciseReferences
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return false }
                 resolvedParams.vibeReferences = encodedVibes
                 if hasManualVibe {
                     resolvedParams.normalizeVibeStrength =
-                        referenceDraft.vibeItems.count >= 2 && referenceDraft.normalizeVibeStrength
-                    params.vibeReferences = encodedVibes
+                        referenceSnapshot.manualVibeItems.count >= 2 && referenceSnapshot.normalizeVibeStrength
                 }
             }
 
@@ -2500,17 +2826,36 @@ final class GenerateModel {
                     if let prepared {
                         normalizedRefs[index].imageData = prepared
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else { return false }
                 }
                 resolvedParams.directorReferences = normalizedRefs
             }
 
             var canUseStreaming = useStreaming && service.supportsLivePreviewStream
-            let batchBaseSeed = resolvedParams.seed ?? ImageGenerationParams.randomSeed()
-            var lastCommittedSeed = resolvedParams.seed
+            let originalOriginSeed = resolvedParams.seed
+            let batchBaseSeed: UInt32
+            let effectiveStartAtBaseSeed: Bool
+            var lastCommittedSeed: UInt32?
+            if let originSeed = originalOriginSeed,
+                seedMode == .increment || seedMode == .decrement,
+                let cursor = queue.seedCursor,
+                cursor.originSeed == originSeed,
+                cursor.mode == seedMode
+            {
+                batchBaseSeed = cursor.lastCommittedSeed
+                effectiveStartAtBaseSeed = false
+                lastCommittedSeed = cursor.lastCommittedSeed
+            } else {
+                batchBaseSeed = resolvedParams.seed ?? ImageGenerationParams.randomSeed()
+                effectiveStartAtBaseSeed = startAtBaseSeed
+                lastCommittedSeed = resolvedParams.seed
+            }
+
+            var jobProducedImages: [GeneratedImage] = []
+            var jobProducedDimensions: [(width: Int, height: Int)] = []
 
             for sampleOffset in 0..<totalCount {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return false }
 
                 var singleParams = resolvedParams
                 singleParams.sampleCount = 1
@@ -2521,31 +2866,33 @@ final class GenerateModel {
                 case .locked:
                     concreteSeed = ImageGenerationParams.stepSeed(batchBaseSeed, by: sampleOffset)
                 case .increment:
-                    let delta = startAtBaseSeed ? sampleOffset : (sampleOffset + 1)
+                    let delta = effectiveStartAtBaseSeed ? sampleOffset : (sampleOffset + 1)
                     concreteSeed = ImageGenerationParams.stepSeed(batchBaseSeed, by: delta)
                 case .decrement:
-                    let delta = startAtBaseSeed ? -sampleOffset : -(sampleOffset + 1)
+                    let delta = effectiveStartAtBaseSeed ? -sampleOffset : -(sampleOffset + 1)
                     concreteSeed = ImageGenerationParams.stepSeed(batchBaseSeed, by: delta)
                 }
                 singleParams.seed = concreteSeed
 
-                if case .generating(var current) = phase {
-                    current.previewData = nil
-                    current.completedSteps = 0
-                    phase = .generating(current)
+                queue.updateActiveStepProgress(nil)
+                if updatesStageDuringExecution {
+                    liveStream.beginSlot(index: sampleOffset, completedSteps: 0)
                 }
 
                 let outcome = try await generateSingleSample(
                     service: service,
                     singleParams: singleParams,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
                     stylePresetPrompt: stylePresetPrompt,
                     sampleOffset: sampleOffset,
                     concreteSeed: concreteSeed,
-                    allowStreaming: canUseStreaming
+                    allowStreaming: canUseStreaming,
+                    updatesStagePreview: updatesStageDuringExecution
                 )
                 canUseStreaming = outcome.canContinueStreaming
 
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return false }
                 guard var sampleImage = outcome.image else {
                     throw .invalidResponse
                 }
@@ -2560,7 +2907,7 @@ final class GenerateModel {
                         maskPNGData: focusedContext.maskPNGData
                     )
                 {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else { return false }
                     sampleImage.data = composited
                     sampleImage.format = .png
                     persistedParams.resolution = ResolutionPreset.matching(
@@ -2569,14 +2916,20 @@ final class GenerateModel {
                     )
                 }
 
-                // 仅在真正产出成图后消费首轮手动种子并推进 +1/-1 种子，避免失败重试跳号
-                if sampleOffset == 0 && startAtBaseSeed && baseParams.seed == lastCommittedSeed {
+                // 仅在真正产出成图后消费首轮手动种子并推进 +1/-1 种子与队列游标，避免失败重试跳号
+                if sampleOffset == 0 && effectiveStartAtBaseSeed && baseParams.seed == lastCommittedSeed {
                     pendingFreshManualSeed = false
                 }
                 switch seedMode {
-                case .increment where activeSeedMode == .increment,
-                    .decrement where activeSeedMode == .decrement:
-                    if baseParams.seed == lastCommittedSeed {
+                case .increment, .decrement:
+                    if let originSeed = originalOriginSeed {
+                        queue.seedCursor = QueueSeedCursor(
+                            originSeed: originSeed,
+                            mode: seedMode,
+                            lastCommittedSeed: concreteSeed
+                        )
+                    }
+                    if activeSeedMode == seedMode && baseParams.seed == lastCommittedSeed {
                         baseParams.seed = concreteSeed
                         lastCommittedSeed = concreteSeed
                     }
@@ -2590,13 +2943,25 @@ final class GenerateModel {
 
                 let dims =
                     DataImageView.pixelDimensions(from: sampleImage.data) ?? persistedParams.resolution.dimensions
-                completedImageDimensions.append(dims)
+                jobProducedImages.append(sampleImage)
+                jobProducedDimensions.append(dims)
+                if updatesStageDuringExecution {
+                    completedImageDimensions.append(dims)
+                }
 
                 persistedParams.outputFormat = sampleImage.format ?? singleParams.outputFormat
-                onImagesProduced?([sampleImage], persistedParams)
+                emitProducedImages(
+                    [sampleImage],
+                    usedParams: persistedParams,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
+                    stylePresetPrompt: stylePresetPrompt,
+                    resolvedDimensions: [dims]
+                )
+                queue.recordActiveSampleCompleted()
 
                 var updatedImages: [GeneratedImage]
-                if case .generating(var current) = phase {
+                if updatesStageDuringExecution, case .generating(var current) = phase {
                     current.completedImages.append(sampleImage)
                     current.previewData = nil
                     current.completedSteps = 0
@@ -2605,39 +2970,60 @@ final class GenerateModel {
                         phase = .generating(current)
                     }
                 } else {
-                    updatedImages = [sampleImage]
+                    updatedImages = jobProducedImages
                 }
 
                 if sampleOffset + 1 == totalCount {
-                    guard !Task.isCancelled else { return }
-                    finalizeBatchGeneration(updatedImages)
+                    guard !Task.isCancelled else { return false }
+                    let shouldPresentOnStage = updatesStageDuringExecution || canPresentCompletedQueueResultOnStage
+                    finalizeBatchGeneration(
+                        updatedImages,
+                        dimensions: shouldPresentOnStage ? jobProducedDimensions : nil,
+                        updateStage: shouldPresentOnStage,
+                        clearInpaintState: usedInpaintMask,
+                        consumedFocusedContext: focusedContext
+                    )
                 }
             }
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
-            let producedImages = phase.availableImages
+            guard !Task.isCancelled else { return false }
+            let producedImages = updatesStageDuringExecution ? phase.availableImages : []
             if !producedImages.isEmpty {
-                finalizeBatchGeneration(producedImages)
+                finalizeBatchGeneration(producedImages, updateStage: true)
                 actionAlertMessage = APIErrorMessage.message(for: error)
-            } else {
+            } else if !queue.queuedJobs.isEmpty {
+                actionAlertMessage = APIErrorMessage.message(for: error)
+                if updatesStageDuringExecution {
+                    restorePhaseAfterFailure()
+                }
+            } else if updatesStageDuringExecution {
                 reportAPIError(error)
+            } else {
+                actionAlertMessage = APIErrorMessage.message(for: error)
             }
+            return false
         }
     }
 
-    private func generateSingleSample(
+    func generateSingleSample(
         service: any ImageService,
         singleParams: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         sampleOffset: Int,
         concreteSeed: UInt32,
-        allowStreaming: Bool
+        allowStreaming: Bool,
+        updatesStagePreview: Bool = true
     ) async throws(APIError) -> (image: GeneratedImage?, canContinueStreaming: Bool) {
         var canContinueStreaming = allowStreaming
 
         if canContinueStreaming {
             let streamTaskID = beginRecoveryTracking(
                 params: singleParams,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 isStreaming: true
             )
@@ -2648,7 +3034,8 @@ final class GenerateModel {
                         service: service,
                         params: singleParams,
                         sampleOffset: sampleOffset,
-                        seed: concreteSeed
+                        seed: concreteSeed,
+                        updatesStagePreview: updatesStagePreview
                     )
                 }
                 clearActiveRecoveryMetadata(matching: streamTaskID)
@@ -2665,6 +3052,11 @@ final class GenerateModel {
                 clearActiveRecoveryMetadata(matching: streamTaskID)
                 canContinueStreaming = false
             }
+
+            if canContinueStreaming {
+                // 200 OK 流式建连后 EOF 未收到终帧：远端大概率已完成推理并扣费，严禁自动回退同步接口触发二次扣费
+                throw .invalidResponse
+            }
         }
 
         if Task.isCancelled {
@@ -2673,6 +3065,8 @@ final class GenerateModel {
 
         let syncTaskID = beginRecoveryTracking(
             params: singleParams,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             isStreaming: false
         )
@@ -2694,9 +3088,11 @@ final class GenerateModel {
         service: any ImageService,
         params: ImageGenerationParams,
         sampleOffset: Int,
-        seed: UInt32
+        seed: UInt32,
+        updatesStagePreview: Bool
     ) async throws(APIError) -> GeneratedImage? {
         let stream = try await service.generateImageStream(params)
+        let expectedSteps = Double(max(1, params.model.isV5Medium ? 14 : params.steps))
 
         do {
             for try await event in stream {
@@ -2706,16 +3102,24 @@ final class GenerateModel {
                 switch event.kind {
                 case .intermediate:
                     let completedStep = event.stepIndex.map { $0 + 1 }
-                    if case .generating(var current) = phase {
-                        current.previewData = event.imageData
-                        current.completedSteps = completedStep
-                        phase = .generating(current)
+                    if let completedStep {
+                        queue.updateActiveStepProgress(min(0.95, Double(completedStep) / expectedSteps))
+                    }
+                    if updatesStagePreview {
+                        liveStream.updateIntermediate(
+                            sampleIndex: sampleOffset,
+                            imageData: event.imageData,
+                            completedSteps: completedStep
+                        )
                     }
                 case .final:
-                    if case .generating(var current) = phase {
-                        current.previewData = event.imageData
-                        current.completedSteps = params.steps
-                        phase = .generating(current)
+                    queue.updateActiveStepProgress(1.0)
+                    if updatesStagePreview {
+                        liveStream.markFinal(
+                            sampleIndex: sampleOffset,
+                            imageData: event.imageData,
+                            completedSteps: params.steps
+                        )
                     }
                     return GeneratedImage(
                         data: event.imageData,
@@ -2743,7 +3147,8 @@ final class GenerateModel {
         static func preview(
             dependencies: AppDependencies = .preview(),
             settings: SettingsModel? = nil,
-            stylePresetStore: StylePresetStore = .inMemory()
+            stylePresetStore: StylePresetStore = .inMemory(),
+            parameterStore: GenerationParameterStore = .inMemory()
         ) -> GenerateModel {
             let resolvedSettings = settings ?? SettingsModel.preview(dependencies: dependencies)
             let previewPendingDir = FileManager.default.temporaryDirectory.appending(
@@ -2755,6 +3160,7 @@ final class GenerateModel {
                 imageFiles: dependencies.imageFiles,
                 recipeImageFiles: dependencies.recipeImageFiles,
                 stylePresetStore: stylePresetStore,
+                parameterStore: parameterStore,
                 tagCatalog: dependencies.tagCatalog,
                 cooccurrencePack: dependencies.cooccurrencePack,
                 danbooruOnline: dependencies.danbooruOnline,

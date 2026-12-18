@@ -6,18 +6,34 @@ struct GenerateStageView: View {
     private struct PhaseTransitionSignature: Equatable {
         let isIdle: Bool
         let isGenerating: Bool
+        let isComparison: Bool
         let availableCount: Int
         let selectedPageIndex: Int
     }
 
+    private enum CompletionRevealStyle: Equatable {
+        /// 官方流式生图已有中间帧：延续柔焦幕布自上而下滑落收束。
+        case streamedCurtain
+        /// 非流式 / 第三方中转一次性出图：成图从轻微模糊与略微放大状态平滑聚焦收束。
+        case softFocusSettle
+    }
+
     @Bindable var model: GenerateModel
-    let lightboxNamespace: Namespace.ID
+    var gallery: GalleryModel? = nil
+    let lightboxRegistry: GenerateLightboxTransitionRegistry
+    var onLocalUpscale: (() -> Void)? = nil
     var onSaveStylePreset: (() -> Void)? = nil
     var onImg2Prompt: (() -> Void)? = nil
+    var onActivateEmptyCanvas: (() -> Void)? = nil
 
     @State private var scrolledIndex: Int?
+    @State private var previousPhaseSignature: PhaseTransitionSignature?
     @State private var revealingSlotIndex: Int?
+    @State private var revealStyle: CompletionRevealStyle = .streamedCurtain
     @State private var revealOverlayOpacity: Double = 1.0
+    @State private var revealArtworkBlur: CGFloat = 0
+    @State private var revealArtworkScale: CGFloat = 1.0
+    @State private var revealArtworkOpacity: Double = 1.0
     @State private var revealSnapshotData: Data?
     @State private var revealCompletionToken = UUID()
     @State private var selectedArtworkHasTransparency = false
@@ -44,7 +60,14 @@ struct GenerateStageView: View {
         .padding(.top, 8)
         .padding(.horizontal, 16)
         .padding(.bottom, shouldShowPageDots ? 0 : 12)
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: shouldShowPageDots)
+        .onAppear {
+            if previousPhaseSignature == nil {
+                previousPhaseSignature = phaseTransitionSignature
+            }
+        }
         .onChange(of: phaseTransitionSignature) { oldSig, newSig in
+            previousPhaseSignature = newSig
             handlePhaseTransition(from: oldSig, to: newSig)
         }
         .onChange(of: model.errorState) { _, errorState in
@@ -84,7 +107,7 @@ struct GenerateStageView: View {
     }
 
     private var shouldShowPageDots: Bool {
-        model.errorState == nil && model.phase.totalSlotCount > 1
+        model.errorState == nil && !model.phase.isComparison && model.phase.totalSlotCount > 1
     }
 
     private var displayedAspectRatio: Double {
@@ -97,6 +120,7 @@ struct GenerateStageView: View {
             return PhaseTransitionSignature(
                 isIdle: true,
                 isGenerating: false,
+                isComparison: false,
                 availableCount: 0,
                 selectedPageIndex: 0
             )
@@ -104,6 +128,7 @@ struct GenerateStageView: View {
             return PhaseTransitionSignature(
                 isIdle: false,
                 isGenerating: true,
+                isComparison: batch.comparison != nil,
                 availableCount: batch.completedImages.count,
                 selectedPageIndex: batch.selectedIndex
             )
@@ -111,7 +136,16 @@ struct GenerateStageView: View {
             return PhaseTransitionSignature(
                 isIdle: false,
                 isGenerating: false,
+                isComparison: false,
                 availableCount: images.count,
+                selectedPageIndex: selectedIndex
+            )
+        case .completedComparison(let result, let selectedIndex):
+            return PhaseTransitionSignature(
+                isIdle: false,
+                isGenerating: false,
+                isComparison: true,
+                availableCount: result.images.count,
                 selectedPageIndex: selectedIndex
             )
         }
@@ -132,12 +166,70 @@ struct GenerateStageView: View {
         return nil
     }
 
+    @ViewBuilder
     private var stageCanvas: some View {
-        let filled = hasFilledStage
-        let hasSettledSelectedArtwork =
-            model.errorState == nil
-            && model.phase.selectedImage != nil
-            && revealingSlotIndex == nil
+        Group {
+            if let errorState = model.errorState {
+                singleStageCard(filled: false, hasSettledSelectedArtwork: false) {
+                    errorNoticeView(errorState: errorState)
+                        .transition(.opacity)
+                }
+            } else if case .completedComparison(let result, _) = model.phase {
+                RecipeComparisonStageView(
+                    model: model,
+                    result: result,
+                    lightboxRegistry: lightboxRegistry,
+                    onOpenLightboxAtIndex: openLightboxAtIndex
+                )
+                .transition(.opacity)
+            } else if case .generating(let batch) = model.phase, let comparison = batch.comparison {
+                RecipeComparisonLoadingStageView(
+                    progress: comparison,
+                    aspectRatio: displayedAspectRatio,
+                    expectedSteps: expectedTotalSteps
+                )
+                .transition(.opacity)
+            } else {
+                let filled = hasFilledStage
+                let hasSettledSelectedArtwork =
+                    model.errorState == nil
+                    && model.phase.selectedImage != nil
+                    && revealingSlotIndex == nil
+                singleStageCard(filled: filled, hasSettledSelectedArtwork: hasSettledSelectedArtwork) {
+                    if model.phase.totalSlotCount > 0 {
+                        stagePager(totalSlots: model.phase.totalSlotCount)
+                    } else {
+                        emptyCanvasPlaceholder
+                            .transition(.opacity)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if model.pendingStageImageDeletion != nil && !model.isLightboxPresented {
+                UndoToastBanner(
+                    message: gallery?.pendingDeletion?.bannerMessage ?? String(localized: "已删除 1 张作品"),
+                    undoAccessibilityIdentifier: AccessibilityID.Gallery.undoDeleteButton,
+                    onUndo: {
+                        _ = model.undoPendingStageImageDeletion(gallery: gallery)
+                    },
+                    onDismiss: {
+                        model.dismissPendingStageImageDeletion(gallery: gallery)
+                    }
+                )
+                .padding(.bottom, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: model.pendingStageImageDeletion != nil)
+    }
+
+    private func singleStageCard<Content: View>(
+        filled: Bool,
+        hasSettledSelectedArtwork: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         let fillColor: Color =
             hasSettledSelectedArtwork
             ? .clear
@@ -151,16 +243,7 @@ struct GenerateStageView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(fillColor)
 
-            // 常驻分页画布容器：生成中与完成后共用同一 ScrollView，消除末张落定时的销毁重排与页码跳变
-            if let errorState = model.errorState {
-                errorNoticeView(errorState: errorState)
-                    .transition(.opacity)
-            } else if model.phase.totalSlotCount > 0 {
-                stagePager(totalSlots: model.phase.totalSlotCount)
-            } else {
-                emptyCanvasPlaceholder
-                    .transition(.opacity)
-            }
+            content()
         }
         .aspectRatio(displayedAspectRatio, contentMode: .fit)
         .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: displayedAspectRatio)
@@ -177,21 +260,43 @@ struct GenerateStageView: View {
             }
         }
         .frame(maxWidth: horizontalSizeClass == .regular ? .infinity : 560)
-        .matchedTransitionSource(id: "generate-stage-artwork", in: lightboxNamespace)
+        .background {
+            ZoomTransitionSourceAnchor(
+                key: GenerateLightboxTransitionRegistry.singleStageKey,
+                registry: lightboxRegistry
+            )
+        }
     }
 
     private func handlePhaseTransition(from oldSig: PhaseTransitionSignature, to newSig: PhaseTransitionSignature) {
         let newAvailable = model.phase.availableImages
 
         if oldSig.isGenerating,
+            !newSig.isComparison,
             model.errorState == nil,
             newSig.availableCount > oldSig.availableCount
         {
             let justCompletedIndex = newSig.availableCount - 1
+            let usedStreamPreview =
+                model.liveStream.didStream(slotIndex: justCompletedIndex)
+                || (model.liveStream.activeSampleIndex == justCompletedIndex
+                    && model.liveStream.hasStreamedCurrentSlot)
             if newSig.selectedPageIndex == justCompletedIndex, newAvailable.indices.contains(justCompletedIndex) {
                 revealingSlotIndex = justCompletedIndex
                 revealSnapshotData = newAvailable[justCompletedIndex].data
-                revealOverlayOpacity = 1.0
+                if usedStreamPreview {
+                    revealStyle = .streamedCurtain
+                    revealOverlayOpacity = 1.0
+                    revealArtworkBlur = 0
+                    revealArtworkScale = 1.0
+                    revealArtworkOpacity = 1.0
+                } else {
+                    revealStyle = .softFocusSettle
+                    revealOverlayOpacity = 1.0
+                    revealArtworkBlur = reduceMotion ? 0 : 14
+                    revealArtworkScale = reduceMotion ? 1.0 : 1.035
+                    revealArtworkOpacity = 0.0
+                }
                 revealCompletionToken = UUID()
             } else if revealingSlotIndex != nil {
                 cancelCompletionReveal()
@@ -205,12 +310,14 @@ struct GenerateStageView: View {
             } else {
                 revealSnapshotData = nil
                 revealOverlayOpacity = 1.0
+                resetArtworkRevealTransforms()
             }
         } else if newSig.isGenerating {
             if !oldSig.isGenerating {
                 revealingSlotIndex = nil
                 revealSnapshotData = nil
                 revealOverlayOpacity = 1.0
+                resetArtworkRevealTransforms()
             } else if let revealing = revealingSlotIndex, newSig.selectedPageIndex != revealing {
                 cancelCompletionReveal()
             }
@@ -222,14 +329,22 @@ struct GenerateStageView: View {
                 revealingSlotIndex = nil
                 revealSnapshotData = nil
                 revealOverlayOpacity = 1.0
+                resetArtworkRevealTransforms()
             }
         }
+    }
+
+    private func resetArtworkRevealTransforms() {
+        revealArtworkBlur = 0
+        revealArtworkScale = 1.0
+        revealArtworkOpacity = 1.0
     }
 
     private func cancelCompletionReveal() {
         revealCompletionToken = UUID()
         withAnimation(.easeOut(duration: 0.15)) {
             revealOverlayOpacity = 0.0
+            resetArtworkRevealTransforms()
         }
         revealingSlotIndex = nil
         revealSnapshotData = nil
@@ -238,36 +353,67 @@ struct GenerateStageView: View {
     private func runCompletionDissolveIfNeeded() async {
         guard revealingSlotIndex != nil else { return }
 
-        if reduceMotion {
-            do {
-                try await Task.sleep(for: .milliseconds(45))
-            } catch {
-                return
+        switch revealStyle {
+        case .softFocusSettle:
+            if reduceMotion {
+                await Task.yield()
+                guard !Task.isCancelled, revealingSlotIndex != nil else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    revealArtworkOpacity = 1.0
+                    revealOverlayOpacity = 0.0
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(165))
+                } catch {
+                    return
+                }
+            } else {
+                await Task.yield()
+                guard !Task.isCancelled, revealingSlotIndex != nil else { return }
+                withAnimation(.smooth(duration: 0.46)) {
+                    revealArtworkBlur = 0
+                    revealArtworkScale = 1.0
+                    revealArtworkOpacity = 1.0
+                    revealOverlayOpacity = 0.0
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(480))
+                } catch {
+                    return
+                }
             }
-            guard !Task.isCancelled, revealingSlotIndex != nil else { return }
-            withAnimation(.easeOut(duration: 0.15)) {
-                revealOverlayOpacity = 0.0
-            }
-            do {
-                try await Task.sleep(for: .milliseconds(165))
-            } catch {
-                return
-            }
-        } else {
-            // 先让自上而下柔焦幕布滑到底部并等待底层成图首帧就绪，再平滑淡出叠加层
-            do {
-                try await Task.sleep(for: .milliseconds(280))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, revealingSlotIndex != nil else { return }
-            withAnimation(.easeOut(duration: 0.28)) {
-                revealOverlayOpacity = 0.0
-            }
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-            } catch {
-                return
+        case .streamedCurtain:
+            if reduceMotion {
+                do {
+                    try await Task.sleep(for: .milliseconds(45))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, revealingSlotIndex != nil else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    revealOverlayOpacity = 0.0
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(165))
+                } catch {
+                    return
+                }
+            } else {
+                // 先让自上而下柔焦幕布滑到底部并等待底层成图首帧就绪，再平滑淡出叠加层
+                do {
+                    try await Task.sleep(for: .milliseconds(260))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, revealingSlotIndex != nil else { return }
+                withAnimation(.easeOut(duration: 0.28)) {
+                    revealOverlayOpacity = 0.0
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(300))
+                } catch {
+                    return
+                }
             }
         }
 
@@ -275,21 +421,37 @@ struct GenerateStageView: View {
         revealingSlotIndex = nil
         revealSnapshotData = nil
         revealOverlayOpacity = 1.0
+        resetArtworkRevealTransforms()
     }
 
+    @ViewBuilder
     private var emptyCanvasPlaceholder: some View {
-        VStack(spacing: 8) {
+        let ratioText = NovelParameterLabels.resolutionShortRatio(model.selectedResolution)
+        let content = VStack(spacing: 8) {
             Image(systemName: AppSymbols.sparkleSingle)
                 .font(.system(size: 30, weight: .light))
                 .symbolRenderingMode(.hierarchical)
-            Text(NovelParameterLabels.resolutionShortRatio(model.selectedResolution))
+            Text(ratioText)
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
                 .opacity(0.75)
         }
         .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("画布预览，当前比例 \(NovelParameterLabels.resolutionShortRatio(model.selectedResolution))")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(.rect)
+
+        if let onActivateEmptyCanvas {
+            Button(action: onActivateEmptyCanvas) {
+                content
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("画布预览，当前比例 \(ratioText)")
+            .accessibilityHint("轻点输入提示词")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("画布预览，当前比例 \(ratioText)")
+        }
     }
 
     private func stagePager(totalSlots: Int) -> some View {
@@ -332,16 +494,85 @@ struct GenerateStageView: View {
         }
     }
 
+    private func isSlotAwaitingRevealCommit(at idx: Int) -> Bool {
+        guard revealingSlotIndex == nil,
+            model.errorState == nil,
+            let oldSig = previousPhaseSignature,
+            oldSig.isGenerating
+        else {
+            return false
+        }
+        let currentSig = phaseTransitionSignature
+        guard !currentSig.isComparison,
+            currentSig.availableCount > oldSig.availableCount,
+            idx == currentSig.availableCount - 1,
+            currentSig.selectedPageIndex == idx
+        else {
+            return false
+        }
+        return true
+    }
+
     @ViewBuilder
     private func stageSlotCell(at idx: Int) -> some View {
         let availableImages = model.phase.availableImages
-        if availableImages.indices.contains(idx) {
-            ZStack {
+        let hasImage = availableImages.indices.contains(idx)
+        let awaitingRevealCommit = hasImage && isSlotAwaitingRevealCommit(at: idx)
+        let activeRevealStyle: CompletionRevealStyle =
+            if awaitingRevealCommit {
+                model.liveStream.didStream(slotIndex: idx) ? .streamedCurtain : .softFocusSettle
+            } else {
+                revealStyle
+            }
+        let isSlotRevealing = hasImage && (revealingSlotIndex == idx || awaitingRevealCommit)
+        let isSoftSettling = isSlotRevealing && activeRevealStyle == .softFocusSettle
+        let isStreamedSettling = isSlotRevealing && activeRevealStyle == .streamedCurtain
+
+        let effectiveOverlayOpacity: Double = awaitingRevealCommit ? 1.0 : revealOverlayOpacity
+        let effectiveArtworkBlur: CGFloat =
+            if !isSoftSettling {
+                0
+            } else if awaitingRevealCommit {
+                reduceMotion ? 0 : 14
+            } else {
+                revealArtworkBlur
+            }
+        let effectiveArtworkScale: CGFloat =
+            if !isSoftSettling {
+                1.0
+            } else if awaitingRevealCommit {
+                reduceMotion ? 1.0 : 1.035
+            } else {
+                revealArtworkScale
+            }
+        let effectiveArtworkOpacity: Double =
+            if !isSoftSettling {
+                1.0
+            } else if awaitingRevealCommit {
+                0.0
+            } else {
+                revealArtworkOpacity
+            }
+
+        let generatingBatch: BatchGenerationState? =
+            if case .generating(let batch) = model.phase {
+                batch
+            } else {
+                nil
+            }
+        let isGeneratingSlot = !hasImage && generatingBatch != nil
+        let shouldMountCloudLayer = isGeneratingSlot || isSlotRevealing
+
+        ZStack {
+            if hasImage {
                 DataImageView(
                     data: availableImages[idx].data,
                     contentMode: .fit,
                     maxPixelSize: GalleryImagePipeline.defaultFullImageMaxPixelSize
                 )
+                .blur(radius: effectiveArtworkBlur)
+                .scaleEffect(effectiveArtworkScale)
+                .opacity(effectiveArtworkOpacity)
                 .contentShape(.rect)
                 .onTapGesture(perform: openLightbox)
                 .contextMenu {
@@ -349,39 +580,37 @@ struct GenerateStageView: View {
                 }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("轻点全屏放大查看")
-
-                if revealingSlotIndex == idx, let revealSnapshotData {
-                    GenerateCloudAnimationView(
-                        previewData: revealSnapshotData,
-                        completedSteps: expectedTotalSteps,
-                        totalSteps: expectedTotalSteps,
-                        isCompleting: true
-                    )
-                    .opacity(revealOverlayOpacity)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                } else if let variant = availableImages[idx].variant {
-                    Text(NovelParameterLabels.generatedImageVariantTitle(variant))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.55), in: .capsule)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .allowsHitTesting(false)
-                }
             }
-        } else if case .generating(let batch) = model.phase {
-            let isActiveSlot = idx == batch.activeSampleIndex
-            GenerateCloudAnimationView(
-                previewData: isActiveSlot ? batch.previewData : nil,
-                completedSteps: isActiveSlot ? batch.completedSteps : 0,
-                totalSteps: expectedTotalSteps,
-                isCompleting: false,
-                isQueued: !isActiveSlot
-            )
-            .id("slot-cloud-\(idx)")
+
+            // 同槽位常驻云雾/揭幕层：仅由独立叶子视图订阅 `model.liveStream`，
+            // 确保 28 步 SSE 中间帧推送期间外层 `GenerateStageView` 与分页容器零重绘。
+            if shouldMountCloudLayer {
+                StageGeneratingCloudLeaf(
+                    liveStream: model.liveStream,
+                    slotIndex: idx,
+                    batchActiveSampleIndex: generatingBatch?.activeSampleIndex ?? idx,
+                    totalSteps: expectedTotalSteps,
+                    isGeneratingSlot: isGeneratingSlot,
+                    isSlotRevealing: isSlotRevealing,
+                    isStreamedSettling: isStreamedSettling,
+                    revealSnapshotData: revealSnapshotData,
+                    fallbackCompletedImageData: hasImage ? availableImages[idx].data : nil,
+                    effectiveOverlayOpacity: effectiveOverlayOpacity
+                )
+                .id("slot-cloud-\(idx)")
+            }
+
+            if hasImage, !isSlotRevealing, let variant = availableImages[idx].variant {
+                Text(NovelParameterLabels.generatedImageVariantTitle(variant))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.55), in: .capsule)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -393,6 +622,7 @@ struct GenerateStageView: View {
             onOpenSketchCanvas: openSketchCanvas,
             onGenerateVariations: triggerGenerateVariations,
             onOpenRefine: openRefineSheet,
+            onLocalUpscale: onLocalUpscale,
             onSaveStylePreset: onSaveStylePreset,
             onImg2Prompt: onImg2Prompt,
             onSaveToPhotos: triggerSaveToPhotos
@@ -441,88 +671,50 @@ struct GenerateStageView: View {
                 ""
             }
 
-        let shouldPulseActiveSlot = !reduceMotion && activeGeneratingIndex != nil
-        let dotAnimation: Animation = reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28)
+        let dotAnimation: Animation = AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.28)
 
-        return TimelineView(.animation(paused: !shouldPulseActiveSlot)) { context in
-            let elapsed = shouldPulseActiveSlot ? context.date.timeIntervalSinceReferenceDate : 0.0
-            let pulseWave = shouldPulseActiveSlot ? (sin(elapsed * 3.0) + 1.0) * 0.5 : 0.5
-            let activeRingOpacity = shouldPulseActiveSlot ? (0.42 + 0.58 * pulseWave) : 0.72
-            let activeFillOpacity = shouldPulseActiveSlot ? (0.14 + 0.24 * pulseWave) : 0.22
-            let shimmerPhase = shouldPulseActiveSlot ? (elapsed.truncatingRemainder(dividingBy: 1.5) / 1.5) : 0.5
+        return HStack(spacing: 2) {
+            ForEach(0..<count, id: \.self) { index in
+                let isSelected = index == selectedIndex
+                let isCompleted = index < completedCount
+                let isActiveGenerating = index == activeGeneratingIndex
 
-            HStack(spacing: 7) {
-                ForEach(0..<count, id: \.self) { index in
-                    let isSelected = index == selectedIndex
-                    let isCompleted = index < completedCount
-                    let isActiveGenerating = index == activeGeneratingIndex
-                    let capsuleWidth: CGFloat =
-                        if isActiveGenerating {
-                            isSelected ? 22 : 14
-                        } else if isSelected {
-                            16
-                        } else {
-                            7
-                        }
-                    let fillStyle: Color =
-                        if isCompleted {
-                            isSelected ? Color.accentColor : Color.secondary.opacity(0.42)
-                        } else if isActiveGenerating {
-                            Color.accentColor.opacity(activeFillOpacity)
-                        } else {
-                            .clear
-                        }
-                    let strokeStyle: Color =
-                        if isCompleted {
-                            .clear
-                        } else if isActiveGenerating {
-                            Color.accentColor.opacity(isSelected ? max(0.55, activeRingOpacity) : activeRingOpacity)
-                        } else if isSelected {
-                            Color.accentColor
-                        } else {
-                            Color.secondary.opacity(0.32)
-                        }
-
-                    Capsule()
-                        .fill(fillStyle)
-                        .overlay {
-                            if isActiveGenerating && !isCompleted && !reduceMotion {
-                                let shimmerCenter = -0.3 + shimmerPhase * 1.6
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: max(0.0, shimmerCenter - 0.32)),
-                                        .init(
-                                            color: Color.white.opacity(colorScheme == .dark ? 0.34 : 0.60),
-                                            location: min(1.0, max(0.0, shimmerCenter))
-                                        ),
-                                        .init(color: .clear, location: min(1.0, shimmerCenter + 0.32)),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .clipShape(.capsule)
-                            }
-                        }
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(strokeStyle, lineWidth: 1.5)
-                        }
-                        .frame(width: capsuleWidth, height: 7)
-                        .padding(.vertical, 8)
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            model.selectStagePage(at: index)
-                        }
+                Button {
+                    model.selectStagePage(at: index)
+                } label: {
+                    StagePageDotCapsule(
+                        isSelected: isSelected,
+                        isCompleted: isCompleted,
+                        isActiveGenerating: isActiveGenerating,
+                        reduceMotion: reduceMotion
+                    )
+                    .frame(minWidth: 26, minHeight: 36)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.24), value: selectedIndex)
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: selectedIndex)
         .animation(dotAnimation, value: completedCount)
         .animation(dotAnimation, value: activeGeneratingIndex)
-        .frame(height: 28)
+        .frame(height: 36)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("第 \((selectedIndex + 1).formatted()) 张，共 \(count.formatted()) 张")
         .accessibilityValue(accessibilityProgressValue)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                if selectedIndex + 1 < count {
+                    model.selectStagePage(at: selectedIndex + 1)
+                }
+            case .decrement:
+                if selectedIndex > 0 {
+                    model.selectStagePage(at: selectedIndex - 1)
+                }
+            @unknown default:
+                break
+            }
+        }
     }
 
     private func triggerSaveToPhotos() {
@@ -555,16 +747,151 @@ struct GenerateStageView: View {
         model.isLightboxPresented = true
     }
 
+    private func openLightboxAtIndex(_ index: Int) {
+        model.selectStagePage(at: index)
+        model.isLightboxPresented = true
+    }
+
     private func retryGeneration() {
         model.dismissError()
         model.startGeneration()
     }
 }
 
+/// 隔离订阅 `LiveStreamPreviewModel` 高频流式中间帧的最小生成云雾叶子视图，
+/// 避免 SSE 28 步预览推送触发 `GenerateStageView` 与分页容器整树重绘。
+private struct StageGeneratingCloudLeaf: View {
+    let liveStream: LiveStreamPreviewModel
+    let slotIndex: Int
+    let batchActiveSampleIndex: Int
+    let totalSteps: Int
+    let isGeneratingSlot: Bool
+    let isSlotRevealing: Bool
+    let isStreamedSettling: Bool
+    let revealSnapshotData: Data?
+    let fallbackCompletedImageData: Data?
+    let effectiveOverlayOpacity: Double
+
+    var body: some View {
+        let isLiveActiveSlot = isGeneratingSlot && slotIndex == batchActiveSampleIndex
+        let matchesLiveSlot = isLiveActiveSlot && liveStream.activeSampleIndex == slotIndex
+        let cloudPreviewData: Data? =
+            if isGeneratingSlot {
+                matchesLiveSlot ? liveStream.previewData : nil
+            } else if isStreamedSettling {
+                revealSnapshotData ?? fallbackCompletedImageData
+            } else {
+                nil
+            }
+        let cloudPreviewFingerprint: String? =
+            if isGeneratingSlot, matchesLiveSlot {
+                liveStream.previewFingerprint
+            } else {
+                nil
+            }
+        let cloudCompletedSteps: Int? =
+            if isGeneratingSlot {
+                matchesLiveSlot ? liveStream.completedSteps : 0
+            } else if isStreamedSettling {
+                totalSteps
+            } else {
+                nil
+            }
+        let cloudIsQueued = isGeneratingSlot && slotIndex != batchActiveSampleIndex
+
+        GenerateCloudAnimationView(
+            previewData: cloudPreviewData,
+            precomputedFingerprint: cloudPreviewFingerprint,
+            completedSteps: cloudCompletedSteps,
+            totalSteps: totalSteps,
+            isCompleting: isSlotRevealing,
+            isQueued: cloudIsQueued
+        )
+        .opacity(isSlotRevealing ? effectiveOverlayOpacity : 1.0)
+        .allowsHitTesting(false)
+    }
+}
+
+/// 隔离分页点脉冲呼吸动画至 Render Server `.repeatForever()`，替代 120fps `TimelineView` 主线程重建。
+private struct StagePageDotCapsule: View {
+    let isSelected: Bool
+    let isCompleted: Bool
+    let isActiveGenerating: Bool
+    let reduceMotion: Bool
+
+    @State private var isPulsing = false
+
+    private var capsuleWidth: CGFloat {
+        if isActiveGenerating {
+            isSelected ? 22 : 14
+        } else if isSelected {
+            16
+        } else {
+            7
+        }
+    }
+
+    private var fillStyle: Color {
+        if isCompleted {
+            isSelected ? Color.accentColor : Color.secondary.opacity(0.42)
+        } else if isActiveGenerating {
+            Color.accentColor.opacity(isPulsing ? 0.38 : 0.14)
+        } else {
+            .clear
+        }
+    }
+
+    private var strokeStyle: Color {
+        if isCompleted {
+            .clear
+        } else if isActiveGenerating {
+            Color.accentColor.opacity(isPulsing ? 0.96 : (isSelected ? 0.55 : 0.42))
+        } else if isSelected {
+            Color.accentColor
+        } else {
+            Color.secondary.opacity(0.32)
+        }
+    }
+
+    var body: some View {
+        Capsule()
+            .fill(fillStyle)
+            .overlay {
+                Capsule()
+                    .strokeBorder(strokeStyle, lineWidth: 1.5)
+            }
+            .frame(width: capsuleWidth, height: 7)
+            .onAppear {
+                syncPulse()
+            }
+            .onChange(of: isActiveGenerating) { _, _ in
+                syncPulse()
+            }
+            .onChange(of: reduceMotion) { _, _ in
+                syncPulse()
+            }
+    }
+
+    private func syncPulse() {
+        guard isActiveGenerating, !isCompleted, !reduceMotion else {
+            withAnimation(.easeOut(duration: 0.12)) {
+                isPulsing = false
+            }
+            return
+        }
+        isPulsing = false
+        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+            isPulsing = true
+        }
+    }
+}
+
 #if DEBUG
     #Preview {
-        @Previewable @Namespace var previewNamespace
-        GenerateStageView(model: GenerateModel.preview(), lightboxNamespace: previewNamespace)
-            .background(Color(.systemGroupedBackground))
+        GenerateStageView(
+            model: GenerateModel.preview(),
+            lightboxRegistry: GenerateLightboxTransitionRegistry()
+        )
+        .background(Color(.systemGroupedBackground))
     }
 #endif

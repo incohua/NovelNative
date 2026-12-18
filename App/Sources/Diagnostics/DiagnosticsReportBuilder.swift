@@ -112,6 +112,7 @@ nonisolated enum DiagnosticsReportBuilder {
         environment: FeedbackURLBuilder.Environment,
         metricSummaries: [MetricKitDiagnosticSummary],
         logLines: [String],
+        reportCounts: MetricKitDiagnosticsCollector.ReportCounts? = nil,
         localeIdentifier: String = Locale.current.identifier,
         generatedAt: Date = .now
     ) -> String {
@@ -131,6 +132,12 @@ nonisolated enum DiagnosticsReportBuilder {
         lines.append("Locale: \(redact(localeIdentifier))")
         lines.append("")
         lines.append("[MetricKit Diagnostics (\(metricSummaries.count))]")
+        if let reportCounts {
+            lines.append(
+                "Local Captured Reports: summaries=\(reportCounts.summaryCount) "
+                    + "crashes=\(reportCounts.crashCount) hangs=\(reportCounts.hangCount)"
+            )
+        }
         if metricSummaries.isEmpty {
             lines.append("None")
         } else {

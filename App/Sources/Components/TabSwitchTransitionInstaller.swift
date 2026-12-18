@@ -164,9 +164,7 @@ final class TabSwitchTransitionCoordinator {
                 guard let self, !Task.isCancelled, self.transitionGeneration == generation else { return }
                 guard let controller = self.tabBarController else { return }
                 let currentSource = self.pendingSnapshot?.sourceView ?? self.lastActiveView
-                if let toView = controller.selectedViewController?.view,
-                    toView !== currentSource || attempt == 2
-                {
+                if let toView = controller.selectedViewController?.view, toView !== currentSource {
                     self.runTransitionAnimation(
                         in: controller,
                         toView: toView,
@@ -176,31 +174,60 @@ final class TabSwitchTransitionCoordinator {
                     )
                     return
                 }
+                if attempt == 2 {
+                    // 仍为同一源视图时放弃转场并清理挂起快照，避免自我叠层重影
+                    self.pendingSnapshot = nil
+                    self.cancelActiveAnimation()
+                    return
+                }
             }
         }
     }
 
     private func captureOutgoingSnapshot(from tabBarController: UITabBarController) {
-        cancelActiveAnimation()
         guard !usesNativeRegularTransition(for: tabBarController) else {
+            cancelActiveAnimation()
             pendingSnapshot = nil
             lastActiveView = tabBarController.selectedViewController?.view
             return
         }
         guard let fromView = tabBarController.selectedViewController?.view else {
+            cancelActiveAnimation()
             pendingSnapshot = nil
             return
         }
+
+        // 若上一段转场仍在播放中，先基于当前正在呈现的混合画面截屏（保持当前帧位置与透明度），
+        // 再中止旧动画，防止连点切 Tab 时 `cancelActiveAnimation()` 复位引发 1 帧硬跳。
+        let capturedSnapshot: UIView?
+        let capturedFrame: CGRect
+        if activeAnimator != nil, let containerView = fromView.superview, !containerView.bounds.isEmpty {
+            let hadHiddenTabBar = tabBarController.tabBar.isHidden
+            if containerView === tabBarController.view {
+                tabBarController.tabBar.isHidden = true
+            }
+            capturedSnapshot = containerView.snapshotView(afterScreenUpdates: false)
+            if containerView === tabBarController.view {
+                tabBarController.tabBar.isHidden = hadHiddenTabBar
+            }
+            capturedFrame = containerView.bounds
+        } else if fromView.bounds.width > 0, fromView.bounds.height > 0 {
+            capturedSnapshot = fromView.snapshotView(afterScreenUpdates: false)
+            capturedFrame = fromView.frame
+        } else {
+            capturedSnapshot = nil
+            capturedFrame = .zero
+        }
+
+        cancelActiveAnimation()
         lastActiveView = fromView
 
-        guard fromView.bounds.width > 0, fromView.bounds.height > 0,
-            let snapshot = fromView.snapshotView(afterScreenUpdates: false)
-        else {
+        guard let snapshot = capturedSnapshot else {
             pendingSnapshot = nil
             return
         }
         snapshot.isUserInteractionEnabled = false
-        pendingSnapshot = PendingTabSnapshot(view: snapshot, frame: fromView.frame, sourceView: fromView)
+        pendingSnapshot = PendingTabSnapshot(view: snapshot, frame: capturedFrame, sourceView: fromView)
     }
 
     private func runTransitionAnimation(

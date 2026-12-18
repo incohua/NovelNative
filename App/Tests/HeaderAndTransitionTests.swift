@@ -192,6 +192,14 @@ struct HeaderAndTransitionTests {
         // 回调触发时 selectedTab 仍保持旧页，确保能在切页前截获离场视图快照
         #expect(recordedTransitions[0].2 == .generate)
     }
+
+    @Test("仅图库 Tab 允许下滑滚动收缩底部导航栏，生成、配方与设置保持常驻不收缩")
+    func tabBarMinimizeBehaviorScopesStrictlyToGallery() {
+        #expect(RootView.minimizesTabBarOnScrollDown(for: .gallery))
+        #expect(!RootView.minimizesTabBarOnScrollDown(for: .generate))
+        #expect(!RootView.minimizesTabBarOnScrollDown(for: .recipe))
+        #expect(!RootView.minimizesTabBarOnScrollDown(for: .settings))
+    }
 }
 
 private final class SpyTabBarControllerDelegate: NSObject, UITabBarControllerDelegate {

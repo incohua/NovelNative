@@ -366,7 +366,7 @@ struct GenerateModelTests {
         let formatted = PromptTagHelper.formatPrompt(messy)
         #expect(
             formatted
-                == "1girl, silver hair, @_@, o_o, [blurry], 1.2::neon signs, rain::, artist:wlop, {masterpiece}"
+                == "artist:wlop, 1girl, silver hair, @_@, o_o, [blurry], 1.2::neon signs, rain::, {masterpiece}"
         )
 
         let extractedStyle = PromptTagHelper.extractStyleTags(from: formatted)
@@ -394,7 +394,7 @@ struct GenerateModelTests {
         model.params.negativePrompt = "blurry"
 
         let resolved = model.resolvedParamsForGeneration()
-        #expect(resolved.prompt == "1girl, silver hair, masterpiece, artist:wlop, painterly")
+        #expect(resolved.prompt == "artist:wlop, painterly, 1girl, silver hair, masterpiece")
         #expect(resolved.negativePrompt == "blurry, lowres, flat colors")
         #expect(resolved.img2img == nil)
         #expect(resolved.vibeReferences.isEmpty)
@@ -435,10 +435,16 @@ struct GenerateModelTests {
         var draft = StylePresetDraft.fromCurrentGeneration(model: model)
         #expect(draft.activateAfterSave)
         #expect(!draft.isEditingExisting)
-        #expect(draft.positivePrompt == "1girl, silver hair, artist:wlop, painterly, masterpiece")
+        // 已挂载 Vibe 风格参考图时，默认不自动混入显式画师词，画师词仍保留在挑词芯片区供显式勾选
+        #expect(draft.positivePrompt == "1girl, silver hair, painterly, masterpiece")
         #expect(draft.negativePrompt == "lowres, bad anatomy")
         #expect(draft.sourceTags == ["1girl", "silver hair", "artist:wlop", "painterly", "masterpiece"])
-        #expect(draft.selectedSourceTags.count == 5)
+        #expect(draft.selectedSourceTags.count == 4)
+        #expect(!draft.selectedSourceTags.contains("artist:wlop"))
+
+        let optInDraft = StylePresetDraft.fromCurrentGeneration(model: model, includeArtistTagsWhenHasVibe: true)
+        #expect(optInDraft.positivePrompt == "1girl, silver hair, artist:wlop, painterly, masterpiece")
+        #expect(optInDraft.selectedSourceTags.count == 5)
         #expect(draft.coverImageData == stageBytes)
         #expect(draft.vibeItems.count == 1)
         #expect(draft.vibeItems.first?.imageData == vibeBytes)
@@ -582,7 +588,7 @@ struct GenerateModelTests {
             "A girl with pink hair standing under neon rain.",
             with: "artist:wlop, painterly"
         )
-        #expect(merged == "A girl with pink hair standing under neon rain., artist:wlop, painterly")
+        #expect(merged == "artist:wlop, painterly, A girl with pink hair standing under neon rain.")
     }
 
     @Test("无网络环境下支持中文反查本地词库，选中后自动触发逗号后的共现下一词预测")

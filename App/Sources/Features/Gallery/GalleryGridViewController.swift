@@ -92,6 +92,7 @@ final class GalleryGridViewController: UIViewController,
     private(set) var itemsByID: [UUID: GalleryItem] = [:]
     private var selectedFilter: GalleryFilter = .all
     private var selectedCustomTags: Set<String> = []
+    private var selectedRecipeFilter: GalleryRecipeFilter?
     private var sortOrder: GallerySortOrder = .newestFirst
     private var gridStyle: GalleryGridStyle = .square
     private(set) var gridZoomLevel: GalleryGridZoomLevel = .standard
@@ -123,6 +124,7 @@ final class GalleryGridViewController: UIViewController,
     private(set) var supportsImageTools = true
     private(set) var onOpenArtworkAction: ((GalleryRecord, GalleryArtworkCreationAction) -> Void)?
     private(set) var onImg2Prompt: (GalleryRecord) -> Void = { _ in }
+    private(set) var onLocalUpscale: (GalleryRecord) -> Void = { _ in }
     private(set) var onDeleteRecord: (UUID) -> Void = { _ in }
     private(set) var onViewerPresentationChanged: (Bool) -> Void = { _ in }
 
@@ -136,9 +138,9 @@ final class GalleryGridViewController: UIViewController,
     var pendingAnchorItemID: UUID?
     var pendingAnchorViewportY: CGFloat?
 
-    // 可见日期范围上报状态：同一帧内的多次触发合并为一次，范围不变不回调
+    // 可见日期范围上报状态：同一帧内的多次触发合并为一次，按天粒度去重避免滚动同天百张图反复刷新 SwiftUI
     var isVisibleDateRangeReportScheduled = false
-    var lastReportedVisibleDateRange: ClosedRange<Date>?
+    var lastReportedVisibleDayRange: ClosedRange<Date>?
     var hasReportedVisibleDateRange = false
 
     // 多选态横滑连选与边缘自动滚屏状态
@@ -260,6 +262,7 @@ final class GalleryGridViewController: UIViewController,
         supportsImageTools = state.supportsImageTools
         onOpenArtworkAction = state.onOpenArtworkAction
         onImg2Prompt = state.onImg2Prompt
+        onLocalUpscale = state.onLocalUpscale
         onDeleteRecord = state.onDeleteRecord
         onViewerPresentationChanged = state.onViewerPresentationChanged
         copiedTagsCount = state.copiedTagsCount
@@ -289,13 +292,17 @@ final class GalleryGridViewController: UIViewController,
         let oldSortOrder = sortOrder
         let oldFilter = selectedFilter
         let oldCustomTags = selectedCustomTags
+        let oldRecipeFilter = selectedRecipeFilter
         let oldIsSelecting = isSelecting
         let oldSelectedIDs = selectedIDs
 
         let zoomLevelChanged = oldZoomLevel != state.gridZoomLevel
         let gridStyleChanged = oldGridStyle != state.gridStyle
         let sortOrderChanged = oldSortOrder != state.sortOrder
-        let filterChanged = oldFilter != state.selectedFilter || oldCustomTags != state.selectedCustomTags
+        let filterChanged =
+            oldFilter != state.selectedFilter
+            || oldCustomTags != state.selectedCustomTags
+            || oldRecipeFilter != state.selectedRecipeFilter
         let selectionModeChanged = oldIsSelecting != state.isSelecting
         let selectionSetChanged = oldSelectedIDs != state.selectedIDs
         let structureVersionUnchanged =
@@ -367,6 +374,7 @@ final class GalleryGridViewController: UIViewController,
         sortOrder = state.sortOrder
         selectedFilter = state.selectedFilter
         selectedCustomTags = state.selectedCustomTags
+        selectedRecipeFilter = state.selectedRecipeFilter
         isSelecting = state.isSelecting
         selectedIDs = state.selectedIDs
         lastAppliedStructureVersion = state.structureVersion
@@ -434,9 +442,9 @@ final class GalleryGridViewController: UIViewController,
                     self.applySnapshot(reconfiguring: contentChangedIDs, animating: false)
                 }
             } else {
-                let deletingCells = visibleDeletingCellsForWaterfallIfNeeded(oldItems: oldItems, newItems: newItems)
+                let deletingSnapshots = makeWaterfallDeletingSnapshotsIfNeeded(oldItems: oldItems, newItems: newItems)
                 applySnapshot(reconfiguring: contentChangedIDs, animating: true)
-                animateWaterfallDeletingCells(deletingCells)
+                animateWaterfallDeletingSnapshots(deletingSnapshots)
             }
         } else if selectionModeChanged || selectionSetChanged || !contentChangedIDs.isEmpty {
             // 仅切换多选态、勾选集或角标元数据时，直接平滑刷新可见 Cell，避免全量 reconfigureItems 造成主线程卡顿与角标瞬闪
@@ -467,45 +475,48 @@ final class GalleryGridViewController: UIViewController,
     }
 
     /// `CHTCollectionViewWaterfallLayout` 在 1.0.1 中为非 `open` 类无法覆写 `finalLayoutAttributesForDisappearingItem`，
-    /// 因此在原比例瀑布流触发删除前捕获可见待删 Cell，与 diffable 补位动画同步执行柔和缩小淡出。
-    private func visibleDeletingCellsForWaterfallIfNeeded(
+    /// 因此在原比例瀑布流触发删除前对可见待删 Cell 截取独立快照，避免直接修改复用中的活 Cell 导致后续复用隐身或缩放错乱。
+    private func makeWaterfallDeletingSnapshotsIfNeeded(
         oldItems: [GalleryItem],
         newItems: [GalleryItem]
-    ) -> [UICollectionViewCell] {
+    ) -> [UIView] {
         guard gridStyle == .aspect, newItems.count < oldItems.count else {
             return []
         }
         let remainingIDs = Set(newItems.map(\.id))
-        var cells: [UICollectionViewCell] = []
+        var snapshots: [UIView] = []
         for item in oldItems where !remainingIDs.contains(item.id) {
             if let indexPath = dataSource.indexPath(for: item.id),
-                let cell = collectionView.cellForItem(at: indexPath)
+                let cell = collectionView.cellForItem(at: indexPath),
+                !cell.bounds.isEmpty,
+                let snapshot = cell.snapshotView(afterScreenUpdates: false)
             {
-                cells.append(cell)
+                snapshot.frame = cell.frame
+                snapshot.isUserInteractionEnabled = false
+                snapshot.layer.zPosition = -1
+                snapshots.append(snapshot)
             }
         }
-        return cells
+        return snapshots
     }
 
-    private func animateWaterfallDeletingCells(_ cells: [UICollectionViewCell]) {
-        guard !cells.isEmpty else { return }
-        for cell in cells {
-            cell.layer.zPosition = -1
+    private func animateWaterfallDeletingSnapshots(_ snapshots: [UIView]) {
+        guard !snapshots.isEmpty else { return }
+        for snapshot in snapshots {
+            collectionView.addSubview(snapshot)
         }
         UIView.animate(
             withDuration: 0.25,
             delay: 0,
-            options: [.curveEaseOut, .beginFromCurrentState]
+            options: [.curveEaseOut, .allowUserInteraction]
         ) {
-            for cell in cells {
-                cell.contentView.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
-                cell.contentView.alpha = 0
+            for snapshot in snapshots {
+                snapshot.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+                snapshot.alpha = 0
             }
         } completion: { _ in
-            for cell in cells {
-                cell.contentView.transform = .identity
-                cell.contentView.alpha = 1
-                cell.layer.zPosition = 0
+            for snapshot in snapshots {
+                snapshot.removeFromSuperview()
             }
         }
     }

@@ -1,8 +1,8 @@
 import NovelCore
 import SwiftUI
 
-/// 生成页全屏放大预览：采用原生 `NavigationStack` + `.toolbar` + 统一横向分页 `ScrollView` + `UIScrollView` 缩放，
-/// 底栏直接复用图库 `GalleryViewerBottomBarView`，外层搭配 iOS 26 `.navigationTransition(.zoom)` 支持系统级任意位置下拉跟手退出。
+/// 生成页全屏放大预览：采用原生 UIKit `GeneratedImagePagingView`（16pt 页缝 + `ZoomableScrollContainerView` + `isZoomed` 联动）
+/// 与 UIKit `UIViewController.Transition.zoom` 宿主，与图库大图保持 100% 一致的跟手缩放、翻页与退场体验。
 struct GenerateImageLightboxView: View {
     private struct MetadataSheetPayload: Identifiable {
         let id = UUID()
@@ -22,20 +22,25 @@ struct GenerateImageLightboxView: View {
 
     @Bindable var model: GenerateModel
     var gallery: GalleryModel?
+    var lightboxBridge: GenerateLightboxSessionBridge? = nil
     var onSaveStylePreset: ((GalleryRecord) -> Void)?
     var onImg2Prompt: ((Data) -> Void)?
+    var onLocalUpscale: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isChromeVisible = true
-    @State private var scrolledIndex: Int?
     @State private var cachedMatchKey: MatchTaskKey?
     @State private var cachedMatchedRecordID: UUID?
     @State private var cachedResolvedSnapshot: GalleryGenerationSnapshot?
+    @State private var cachedFallbackKey: MatchTaskKey?
+    @State private var cachedFallbackPair: (record: GalleryRecord, snapshot: GalleryGenerationSnapshot)?
+    @State private var legacyMatchTask: Task<Void, Never>?
     @State private var activeMetadataPayload: MetadataSheetPayload?
     @State private var activeTagEditorID: UUID?
     @State private var pendingAfterMetadataDismiss: (() -> Void)?
+    @State private var deferredMetadataModalTask: Task<Void, Never>?
     @State private var deleteFeedbackCount = 0
     @AccessibilityFocusState private var isCloseButtonFocused: Bool
 
@@ -82,8 +87,13 @@ struct GenerateImageLightboxView: View {
                     imagePager(images: images, safeIndex: safeIndex)
                 }
             }
+            .background {
+                if !hasBlockingChildModal {
+                    keyboardShortcutsLayer
+                }
+            }
             .overlay(alignment: .bottom) {
-                bottomBarOverlay
+                bottomOverlayStack
                     .animation(chromeAnimation, value: isChromeVisible)
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -93,14 +103,27 @@ struct GenerateImageLightboxView: View {
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
             .toolbarVisibility(isChromeVisible ? .visible : .hidden, for: .navigationBar)
+            .statusBarHidden(!isChromeVisible)
             .scrollEdgeEffectHidden(true, for: .all)
             .animation(chromeAnimation, value: isChromeVisible)
             .onAppear {
                 isCloseButtonFocused = true
                 refreshMatchedRecord()
+                syncBridgeSlotKey()
+            }
+            .onDisappear {
+                legacyMatchTask?.cancel()
+                legacyMatchTask = nil
+                deferredMetadataModalTask?.cancel()
+                deferredMetadataModalTask = nil
+                lightboxBridge?.isZoomed = false
             }
             .onChange(of: currentMatchKey) { _, _ in
                 refreshMatchedRecord()
+                syncBridgeSlotKey()
+            }
+            .onChange(of: isChromeVisible) { _, visible in
+                lightboxBridge?.onChromeVisibilityChanged?(visible, !reduceMotion)
             }
             .sheet(
                 item: $activeMetadataPayload,
@@ -108,9 +131,22 @@ struct GenerateImageLightboxView: View {
             ) { payload in
                 let liveRecord = gallery?.record(for: payload.record.id) ?? payload.record
                 let isBackedByGallery = gallery?.record(for: payload.record.id) != nil
+                let recipeAttribution: GalleryRecipeFilter? =
+                    if let gallery {
+                        gallery.effectiveRecipeAttribution(for: liveRecord, snapshot: payload.snapshot)
+                    } else if let presetID = liveRecord.stylePresetID ?? payload.snapshot.stylePresetID,
+                        let presetName = (liveRecord.stylePresetName ?? payload.snapshot.stylePresetName)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                        !presetName.isEmpty
+                    {
+                        GalleryRecipeFilter(id: presetID, name: presetName)
+                    } else {
+                        nil
+                    }
                 GalleryMetadataSheet(
                     record: liveRecord,
                     snapshot: payload.snapshot,
+                    recipeAttribution: recipeAttribution,
                     onApplySameStyle: { _ in
                         pendingAfterMetadataDismiss = {
                             applySameStyleAndClose(snapshot: payload.snapshot)
@@ -160,8 +196,18 @@ struct GenerateImageLightboxView: View {
         }
     }
 
+    private var activeUndoBannerMessage: String? {
+        if let pendingDeletion = gallery?.pendingDeletion {
+            return pendingDeletion.bannerMessage
+        }
+        if model.pendingStageImageDeletion != nil {
+            return String(localized: "已删除 1 张作品")
+        }
+        return nil
+    }
+
     @ViewBuilder
-    private var bottomBarOverlay: some View {
+    private var bottomOverlayStack: some View {
         let images = model.phase.availableImages
         if !images.isEmpty {
             let safeIndex = min(max(model.phase.selectedPageIndex, 0), images.count - 1)
@@ -177,88 +223,83 @@ struct GenerateImageLightboxView: View {
                 fallbackFormat: model.params.outputFormat
             )
 
-            GalleryViewerBottomBarView(
-                item: GalleryItem(record: resolved.record),
-                shareItem: shareItem,
-                isSavingPhoto: model.isSavingPhoto,
-                canEditGalleryMetadata: gallery != nil && matchedRecord != nil,
-                onToggleFavorite: {
-                    if let gallery, let matchedRecord {
-                        gallery.toggleFavorite(id: matchedRecord.id)
-                    }
-                },
-                onSaveToPhotos: triggerSaveToPhotos,
-                onEditTags: {
-                    if gallery != nil, let matchedRecord {
-                        activeTagEditorID = matchedRecord.id
-                    }
-                },
-                onRemoveTag: { tag in
-                    if let gallery, let matchedRecord {
-                        gallery.removeBatchTag(tag, from: [matchedRecord.id])
-                    }
-                },
-                onShowMetadata: {
-                    activeMetadataPayload = MetadataSheetPayload(
-                        record: resolved.record,
-                        snapshot: resolved.snapshot
+            VStack(spacing: 10) {
+                // 撤销横幅独立于 Chrome 显隐：点击画面隐藏底栏时不隐藏或禁点撤销条，且平滑下移贴近安全区
+                if let bannerMessage = activeUndoBannerMessage {
+                    UndoToastBanner(
+                        message: bannerMessage,
+                        undoAccessibilityIdentifier: AccessibilityID.Gallery.undoDeleteButton,
+                        onUndo: undoLightboxImageDeletion,
+                        onDismiss: {
+                            model.dismissPendingStageImageDeletion(gallery: gallery)
+                        }
                     )
-                },
-                onApplySameStyle: {
-                    applySameStyleAndClose(snapshot: resolved.snapshot)
-                },
-                onConfirmDelete: {
-                    deleteCurrentImage(at: safeIndex, matchedRecord: matchedRecord)
+                    .environment(\.colorScheme, .dark)
+                    .padding(.bottom, isChromeVisible ? 0 : 12)
                 }
-            )
-            .opacity(isChromeVisible ? 1 : 0)
-            .offset(y: (isChromeVisible || reduceMotion) ? 0 : 12)
-            .allowsHitTesting(isChromeVisible)
-            .accessibilityHidden(!isChromeVisible)
+
+                if isChromeVisible {
+                    GalleryViewerBottomBarView(
+                        item: GalleryItem(record: resolved.record),
+                        shareItem: shareItem,
+                        isSavingPhoto: model.isSavingPhoto,
+                        canEditGalleryMetadata: gallery != nil && matchedRecord != nil,
+                        onToggleFavorite: {
+                            if let gallery, let matchedRecord {
+                                gallery.toggleFavorite(id: matchedRecord.id)
+                            }
+                        },
+                        onSaveToPhotos: triggerSaveToPhotos,
+                        onEditTags: {
+                            if gallery != nil, let matchedRecord {
+                                activeTagEditorID = matchedRecord.id
+                            }
+                        },
+                        onRemoveTag: { tag in
+                            if let gallery, let matchedRecord {
+                                gallery.removeBatchTag(tag, from: [matchedRecord.id])
+                            }
+                        },
+                        onShowMetadata: {
+                            activeMetadataPayload = MetadataSheetPayload(
+                                record: resolved.record,
+                                snapshot: resolved.snapshot
+                            )
+                        },
+                        onApplySameStyle: {
+                            applySameStyleAndClose(snapshot: resolved.snapshot)
+                        },
+                        onConfirmDelete: {
+                            deleteCurrentImage(at: safeIndex, matchedRecord: matchedRecord)
+                        }
+                    )
+                    .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 12)))
+                }
+            }
         }
     }
 
     private func imagePager(images: [GeneratedImage], safeIndex: Int) -> some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(Array(images.indices), id: \.self) { idx in
-                    ZoomableImageView(
-                        data: images[idx].data,
-                        maxPixelSize: GalleryImagePipeline.defaultFullImageMaxPixelSize,
-                        onSingleTap: toggleChrome,
-                        onSwipeUp: presentCurrentMetadataSheet
-                    )
-                    .containerRelativeFrame([.horizontal, .vertical])
-                    .id(idx)
+        GeneratedImagePagingView(
+            images: images,
+            selectedIndex: safeIndex,
+            maxPixelSize: GalleryImagePipeline.defaultFullImageMaxPixelSize,
+            onSelectIndex: { newIndex in
+                if images.indices.contains(newIndex), newIndex != model.phase.selectedPageIndex {
+                    model.selectCompletedImage(at: newIndex)
+                    syncBridgeSlotKey()
                 }
+            },
+            onSingleTap: toggleChrome,
+            onSwipeUp: presentCurrentMetadataSheet,
+            onZoomStateChanged: { isZoomed in
+                lightboxBridge?.isZoomed = isZoomed
+            },
+            onRegisterImageFrameProvider: { provider in
+                lightboxBridge?.currentImageFrameInView = provider
             }
-            .scrollTargetLayout()
-        }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollDisabled(images.count <= 1)
-        .scrollPosition(id: $scrolledIndex)
-        .contentMargins(.zero, for: .scrollContent)
-        .scrollEdgeEffectHidden(true, for: .all)
+        )
         .ignoresSafeArea()
-        .onAppear {
-            scrolledIndex = safeIndex
-        }
-        .onChange(of: safeIndex) { _, newValue in
-            if scrolledIndex != newValue {
-                scrolledIndex = newValue
-            }
-        }
-        .onChange(of: images.count) { _, newCount in
-            if let current = scrolledIndex, current >= newCount {
-                scrolledIndex = max(0, newCount - 1)
-            }
-        }
-        .onChange(of: scrolledIndex) { _, newValue in
-            if let newValue, images.indices.contains(newValue), newValue != safeIndex {
-                model.selectCompletedImage(at: newValue)
-            }
-        }
     }
 
     @ToolbarContentBuilder
@@ -293,6 +334,11 @@ struct GenerateImageLightboxView: View {
                         onOpenSketchCanvas: openSketchCanvasFromLightbox,
                         onGenerateVariations: generateVariationsFromLightbox,
                         onOpenRefine: openRefineFromLightbox,
+                        onLocalUpscale: onLocalUpscale.map { _ in
+                            {
+                                requestLocalUpscaleFromLightbox()
+                            }
+                        },
                         onSaveStylePreset: onSaveStylePreset.map { _ in
                             {
                                 let resolved = resolvedRecordAndSnapshot(
@@ -322,6 +368,22 @@ struct GenerateImageLightboxView: View {
         }
     }
 
+    private func syncBridgeSlotKey() {
+        let isComparisonSideBySide: Bool =
+            if case .completedComparison = model.phase, model.comparisonDisplayMode == .sideBySide {
+                true
+            } else {
+                false
+            }
+        let selectedIdx = model.phase.selectedPageIndex
+        lightboxBridge?.currentSlotKey = {
+            if isComparisonSideBySide {
+                return GenerateLightboxTransitionRegistry.comparisonSlotKey(for: selectedIdx)
+            }
+            return GenerateLightboxTransitionRegistry.singleStageKey
+        }
+    }
+
     private func currentMatchedRecord() -> GalleryRecord? {
         guard let gallery else { return nil }
         _ = gallery.gridContentMutationVersion
@@ -332,23 +394,95 @@ struct GenerateImageLightboxView: View {
     }
 
     private func refreshMatchedRecord() {
+        legacyMatchTask?.cancel()
+        legacyMatchTask = nil
+
         let key = currentMatchKey
         let images = model.phase.availableImages
-        guard let key, let gallery, !images.isEmpty else {
+        guard let key, !images.isEmpty else {
             cachedMatchKey = key
             cachedMatchedRecordID = nil
             cachedResolvedSnapshot = nil
+            cachedFallbackKey = nil
+            cachedFallbackPair = nil
             return
         }
+
         let safeIndex = min(max(model.phase.selectedPageIndex, 0), images.count - 1)
+        let currentImage = images[safeIndex]
         cachedMatchKey = key
-        if let matched = Self.matchGalleryRecord(for: images[safeIndex], in: gallery) {
-            cachedMatchedRecordID = matched.id
-            cachedResolvedSnapshot = gallery.decodedSnapshot(for: matched)
-        } else {
+
+        // 优先走 O(1) 稳定 ID 精确匹配；未命中且无 ID 的历史外部图转入后台线程比对原图字节，杜绝主线程同步读盘
+        if let gallery {
+            if let recordID = currentImage.galleryRecordID {
+                if let matched = gallery.record(for: recordID) {
+                    cachedMatchedRecordID = matched.id
+                    cachedResolvedSnapshot = gallery.decodedSnapshot(for: matched)
+                    cachedFallbackKey = nil
+                    cachedFallbackPair = nil
+                    return
+                }
+                cachedMatchedRecordID = nil
+                cachedResolvedSnapshot = nil
+                updateCachedFallbackIfNeeded(for: currentImage, at: safeIndex, key: key)
+                return
+            }
+
+            // 历史/外部图无 galleryRecordID：先预建兜底快照，后台读盘校验最近 24 条
             cachedMatchedRecordID = nil
             cachedResolvedSnapshot = nil
+            updateCachedFallbackIfNeeded(for: currentImage, at: safeIndex, key: key)
+
+            let candidates = Array(gallery.records.prefix(24))
+            if let diskStore = gallery.imageFiles as? ApplicationSupportImageFileStore, !candidates.isEmpty {
+                let candidateRefs: [(id: UUID, fileName: String, formatRawValue: String, seed: UInt32?)] =
+                    candidates.map { rec in
+                        (rec.id, rec.fileName, rec.formatRawValue, gallery.decodedSnapshot(for: rec).seed)
+                    }
+                let imageData = currentImage.data
+                let expectedFormatRaw = currentImage.format?.rawValue
+                let expectedSeed = currentImage.seed.flatMap { UInt32(exactly: $0) }
+                legacyMatchTask = Task {
+                    let matchedID = await Self.matchLegacyCandidateOnDisk(
+                        imageData: imageData,
+                        expectedFormatRaw: expectedFormatRaw,
+                        expectedSeed: expectedSeed,
+                        candidates: candidateRefs,
+                        store: diskStore
+                    )
+                    guard !Task.isCancelled, cachedMatchKey == key, let matchedID,
+                        let liveRecord = gallery.record(for: matchedID)
+                    else {
+                        return
+                    }
+                    cachedMatchedRecordID = liveRecord.id
+                    cachedResolvedSnapshot = gallery.decodedSnapshot(for: liveRecord)
+                }
+                return
+            }
+
+            if let matched = Self.matchGalleryRecord(for: currentImage, in: gallery) {
+                cachedMatchedRecordID = matched.id
+                cachedResolvedSnapshot = gallery.decodedSnapshot(for: matched)
+                cachedFallbackKey = nil
+                cachedFallbackPair = nil
+                return
+            }
         }
+
+        updateCachedFallbackIfNeeded(for: currentImage, at: safeIndex, key: key)
+    }
+
+    private func updateCachedFallbackIfNeeded(
+        for image: GeneratedImage,
+        at index: Int,
+        key: MatchTaskKey
+    ) {
+        if cachedFallbackKey == key, cachedFallbackPair != nil {
+            return
+        }
+        cachedFallbackKey = key
+        cachedFallbackPair = Self.makeFallbackRecordAndSnapshot(for: image, at: index, model: model)
     }
 
     private func resolvedRecordAndSnapshot(
@@ -364,6 +498,9 @@ struct GenerateImageLightboxView: View {
                     gallery.decodedSnapshot(for: matchedRecord)
                 }
             return (matchedRecord, snapshot)
+        }
+        if let key = currentMatchKey, cachedFallbackKey == key, let cachedFallbackPair {
+            return cachedFallbackPair
         }
         return Self.makeFallbackRecordAndSnapshot(for: image, at: index, model: model)
     }
@@ -390,6 +527,42 @@ struct GenerateImageLightboxView: View {
             record: resolved.record,
             snapshot: resolved.snapshot
         )
+    }
+
+    private var hasBlockingChildModal: Bool {
+        activeMetadataPayload != nil || activeTagEditorID != nil || model.actionAlertMessage != nil
+    }
+
+    private var keyboardShortcutsLayer: some View {
+        ZStack {
+            Button("上一张") {
+                stepLightboxImage(by: -1)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [])
+
+            Button("下一张") {
+                stepLightboxImage(by: 1)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [])
+
+            Button("关闭预览", action: closeLightbox)
+                .keyboardShortcut(.cancelAction)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func stepLightboxImage(by delta: Int) {
+        let images = model.phase.availableImages
+        guard images.count > 1 else { return }
+        let safeIndex = min(max(model.phase.selectedPageIndex, 0), images.count - 1)
+        let targetIndex = safeIndex + delta
+        guard images.indices.contains(targetIndex) else { return }
+        lightboxBridge?.isZoomed = false
+        model.selectCompletedImage(at: targetIndex)
+        syncBridgeSlotKey()
     }
 
     private func closeLightbox() {
@@ -438,6 +611,11 @@ struct GenerateImageLightboxView: View {
         closeLightbox()
     }
 
+    private func requestLocalUpscaleFromLightbox() {
+        onLocalUpscale?()
+        closeLightbox()
+    }
+
     private func applySameStyleAndClose(snapshot: GalleryGenerationSnapshot) {
         model.applyGallerySnapshot(snapshot)
         closeLightbox()
@@ -446,21 +624,92 @@ struct GenerateImageLightboxView: View {
     private func performPendingAfterMetadataDismiss() {
         guard let action = pendingAfterMetadataDismiss else { return }
         pendingAfterMetadataDismiss = nil
-        action()
+        deferredMetadataModalTask?.cancel()
+        deferredMetadataModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+            action()
+            deferredMetadataModalTask = nil
+        }
     }
 
     private func deleteCurrentImage(at index: Int, matchedRecord: GalleryRecord?) {
         deleteFeedbackCount += 1
+        let available = model.phase.availableImages
+        guard available.indices.contains(index) else { return }
+        let targetImage = available[index]
+        let hadGalleryRecord = gallery != nil && matchedRecord != nil
+
         if let gallery, let matchedRecord {
-            gallery.deleteRecords(ids: [matchedRecord.id])
+            gallery.deleteRecordsWithUndo(ids: [matchedRecord.id])
+        } else if let gallery, let pendingID = targetImage.galleryRecordID {
+            // 图库异步落盘尚未完成时取消待入库 ID，防止删除后在图库“复活”
+            gallery.cancelPendingIngest(recordID: pendingID)
         }
+
+        model.recordStageImageDeletion(
+            image: targetImage,
+            index: index,
+            hadGalleryRecord: hadGalleryRecord
+        )
         cachedMatchKey = nil
         cachedMatchedRecordID = nil
         cachedResolvedSnapshot = nil
+        cachedFallbackKey = nil
+        cachedFallbackPair = nil
         model.removeCompletedImage(at: index)
         if model.phase.availableImages.isEmpty {
-            dismiss()
+            closeLightbox()
         }
+    }
+
+    private func undoLightboxImageDeletion() {
+        _ = model.undoPendingStageImageDeletion(gallery: gallery)
+        cachedMatchKey = nil
+        cachedMatchedRecordID = nil
+        cachedResolvedSnapshot = nil
+        cachedFallbackKey = nil
+        cachedFallbackPair = nil
+    }
+
+    @concurrent
+    private nonisolated static func matchLegacyCandidateOnDisk(
+        imageData: Data,
+        expectedFormatRaw: String?,
+        expectedSeed: UInt32?,
+        candidates: [(id: UUID, fileName: String, formatRawValue: String, seed: UInt32?)],
+        store: ApplicationSupportImageFileStore
+    ) async -> UUID? {
+        guard !imageData.isEmpty else { return nil }
+        let searchPool: [(id: UUID, fileName: String, formatRawValue: String, seed: UInt32?)]
+        if let expectedFormatRaw {
+            let matching = candidates.filter { $0.formatRawValue == expectedFormatRaw }
+            searchPool = matching.isEmpty ? candidates : matching
+        } else {
+            searchPool = candidates
+        }
+
+        func firstExact(in pool: [(id: UUID, fileName: String, formatRawValue: String, seed: UInt32?)]) -> UUID? {
+            for candidate in pool {
+                if Task.isCancelled { return nil }
+                if let url = store.imageFileURL(fileName: candidate.fileName),
+                    let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                    fileSize != imageData.count
+                {
+                    continue
+                }
+                if let loaded = try? store.loadImageData(fileName: candidate.fileName), loaded == imageData {
+                    return candidate.id
+                }
+            }
+            return nil
+        }
+
+        if let expectedSeed {
+            let seedMatches = searchPool.filter { $0.seed == expectedSeed }
+            if let hit = firstExact(in: seedMatches) {
+                return hit
+            }
+        }
+        return firstExact(in: searchPool)
     }
 
     /// 优先按成图绑定的稳定 `galleryRecordID` 精确查找；若该 ID 非空但图库已无此记录，立即返回 `nil` 绝不退化误匹配。
@@ -506,6 +755,8 @@ struct GenerateImageLightboxView: View {
         let snapshot = GalleryGenerationSnapshot(
             params: resolvedParams,
             actualSeed: image.seed,
+            stylePresetID: model.activeStylePreset?.id,
+            stylePresetName: model.activeStylePreset?.name,
             stylePresetPrompt: model.activeStylePreset?.positivePrompt
         )
         let dims: (width: Int, height: Int) =
@@ -527,6 +778,8 @@ struct GenerateImageLightboxView: View {
             negativePrompt: resolvedParams.negativePrompt,
             isFavorite: false,
             customTags: [],
+            stylePresetID: model.activeStylePreset?.id,
+            stylePresetName: model.activeStylePreset?.name,
             snapshotData: encodedSnapshot
         )
         return (record, snapshot)

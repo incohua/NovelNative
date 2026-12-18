@@ -90,6 +90,7 @@ struct AIPromptScenarioEditorView: View {
                 }
             }
         }
+        .settingsRegularContentWidth()
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: hasAnyOverrideText)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: errorMessage)
         .navigationTitle(AIPromptLabels.scenarioTitle(scenario))

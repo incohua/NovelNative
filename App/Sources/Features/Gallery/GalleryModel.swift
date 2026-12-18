@@ -31,6 +31,14 @@ final class GalleryModel {
             }
         }
     }
+    var selectedRecipeFilter: GalleryRecipeFilter? {
+        didSet {
+            if selectedRecipeFilter != oldValue {
+                rebuildFilteredViewState()
+            }
+        }
+    }
+    private(set) var temporarilyHiddenRecipeIDs: Set<UUID> = []
     var searchText = "" {
         didSet {
             if searchText != oldValue {
@@ -51,6 +59,7 @@ final class GalleryModel {
     private(set) var photoSaveSuccessFeedbackCount = 0
     private(set) var photoSaveErrorFeedbackCount = 0
     private(set) var errorMessage: String?
+    private(set) var pendingDeletion: GalleryUndoDeletion?
 
     let modelContainer: ModelContainer
     let imageFiles: any GalleryImageFileStore
@@ -69,8 +78,11 @@ final class GalleryModel {
     private var clearGeneration: UInt64 = 0
     @ObservationIgnored internal private(set) var pendingDiskOperationCount = 0
     private var deferredSaveTask: Task<Void, Never>?
+    private var pendingDeletionCommitTask: Task<Void, Never>?
     private var pendingRollbackFileNames: [String] = []
     private var pendingDeferredInsertedRecords: [GalleryRecord] = []
+    /// 记录在异步写盘入库完成前已被用户从生图灯箱删除的 `galleryRecordID`，防止落盘后在图库中“复活”。
+    private var cancelledPendingIngestIDs: Set<UUID> = []
 
     private static let standaloneTagsDefaultsKey = "gallery.standaloneCustomTags"
     static let recentTagsDefaultsKey = "gallery.recentCustomTags"
@@ -115,6 +127,8 @@ final class GalleryModel {
             cleanTagQuery: cleanTagQuery,
             favoritesOnly: selectedFilter == .favorites,
             selectedTags: selectedCustomTags,
+            selectedRecipeID: selectedRecipeFilter?.id,
+            hiddenRecipeIDs: temporarilyHiddenRecipeIDs,
             catalogMatches: activeCatalogMatches
         )
         return orderedForDisplay(matchedIDs.compactMap { recordsByID[$0] })
@@ -157,6 +171,7 @@ final class GalleryModel {
     }
 
     func load() {
+        let signpostState = PerformanceSignposter.beginGalleryLoad()
         var descriptor = FetchDescriptor<GalleryRecord>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
@@ -174,6 +189,8 @@ final class GalleryModel {
             \.negativePrompt,
             \.isFavorite,
             \.customTags,
+            \.stylePresetID,
+            \.stylePresetName,
         ]
         do {
             records = try modelContext.fetch(descriptor)
@@ -188,6 +205,7 @@ final class GalleryModel {
         }
         rebuildTagStats()
         rebuildFilteredViewState()
+        PerformanceSignposter.endGalleryLoad(signpostState, recordCount: records.count)
     }
 
     func createCustomTag(_ rawTag: String) {
@@ -207,6 +225,8 @@ final class GalleryModel {
     func ingestGeneratedImages(
         _ images: [GeneratedImage],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String? = nil,
         resolvedDimensions: [(width: Int, height: Int)]? = nil
     ) -> [UUID] {
@@ -227,6 +247,8 @@ final class GalleryModel {
                     images: images,
                     recordIDs: recordIDs,
                     params: params,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
                     stylePresetPrompt: stylePresetPrompt,
                     resolvedDimensions: resolvedDimensions,
                     baseTimestamp: baseTimestamp,
@@ -238,7 +260,19 @@ final class GalleryModel {
                     self?.onStorageMutated?()
                     return
                 }
-                self.commitPreparedIngest(prepared, deferSave: true)
+                let cancelled = prepared.filter { self.cancelledPendingIngestIDs.contains($0.recordID) }
+                let surviving = prepared.filter { !self.cancelledPendingIngestIDs.contains($0.recordID) }
+                if !cancelled.isEmpty {
+                    for item in cancelled {
+                        self.cancelledPendingIngestIDs.remove(item.recordID)
+                    }
+                    await Self.deleteFilesOnDisk(fileNames: cancelled.map(\.fileName), store: diskStore)
+                }
+                guard !surviving.isEmpty else {
+                    self.onStorageMutated?()
+                    return
+                }
+                self.commitPreparedIngest(surviving, deferSave: true)
                 self.onStorageMutated?()
             }
             return recordIDs
@@ -248,6 +282,8 @@ final class GalleryModel {
             images: images,
             recordIDs: recordIDs,
             params: params,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             resolvedDimensions: resolvedDimensions,
             baseTimestamp: Date.now,
@@ -261,11 +297,141 @@ final class GalleryModel {
         return saved ? prepared.map(\.recordID) : []
     }
 
+    /// 标记尚未完成异步落盘的生成图 ID 为已取消，避免用户在灯箱删图后因后台落盘完成而在图库中复活。
+    func cancelPendingIngest(recordID: UUID) {
+        if recordsByID[recordID] != nil {
+            deleteRecordsWithUndo(ids: [recordID])
+            return
+        }
+        cancelledPendingIngestIDs.insert(recordID)
+    }
+
+    /// 撤销尚未落盘的生成图取消标记；若落盘已被丢弃则返回 `false`，由调用方按需重新入库。
+    func uncancelPendingIngest(recordID: UUID) -> Bool {
+        cancelledPendingIngestIDs.remove(recordID) != nil
+    }
+
+    /// 将图库图片经本地 Core ML 放大后的结果作为新图入库（保留原图元数据、参数快照与标签，绝不覆盖原图）。
+    @discardableResult
+    func ingestLocalUpscaledImage(
+        _ output: LocalUpscaleOutput,
+        sourceRecord: GalleryRecord
+    ) -> UUID {
+        let newID = UUID()
+        let createdAt = Date.now
+        let modelIdentifier = sourceRecord.modelIdentifier
+        let prompt = sourceRecord.prompt
+        let negativePrompt = sourceRecord.negativePrompt
+        let stylePresetID = sourceRecord.stylePresetID
+        let stylePresetName = sourceRecord.stylePresetName
+        let snapshotData = sourceRecord.snapshotData
+        let inheritedTags = sourceRecord.customTags
+
+        if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
+            let generation = clearGeneration
+            pendingDiskOperationCount += 1
+            Task { [weak self] in
+                defer {
+                    if let self {
+                        self.pendingDiskOperationCount = max(0, self.pendingDiskOperationCount - 1)
+                    }
+                }
+                guard
+                    let fileName = await Self.writeUpscaledImageToDisk(
+                        data: output.imageData,
+                        id: newID,
+                        format: output.format,
+                        store: diskStore
+                    )
+                else {
+                    return
+                }
+                guard let self, self.clearGeneration == generation else {
+                    await Self.deleteFilesOnDisk(fileNames: [fileName], store: diskStore)
+                    self?.onStorageMutated?()
+                    return
+                }
+                let item = PreparedGalleryIngest(
+                    recordID: newID,
+                    createdAt: createdAt,
+                    fileName: fileName,
+                    formatRawValue: output.format.rawValue,
+                    width: output.width,
+                    height: output.height,
+                    modelIdentifier: modelIdentifier,
+                    prompt: prompt,
+                    negativePrompt: negativePrompt,
+                    stylePresetID: stylePresetID,
+                    stylePresetName: stylePresetName,
+                    snapshotData: snapshotData
+                )
+                if self.commitPreparedIngest([item], deferSave: true) {
+                    if !inheritedTags.isEmpty {
+                        self.addBatchTags(inheritedTags, to: [newID])
+                    } else {
+                        self.saveContext()
+                    }
+                    self.onStorageMutated?()
+                }
+            }
+            return newID
+        }
+
+        do {
+            let fileName = "\(newID.uuidString).\(output.format.rawValue)"
+            _ = try imageFiles.saveImageData(output.imageData, fileName: fileName)
+            let item = PreparedGalleryIngest(
+                recordID: newID,
+                createdAt: createdAt,
+                fileName: fileName,
+                formatRawValue: output.format.rawValue,
+                width: output.width,
+                height: output.height,
+                modelIdentifier: modelIdentifier,
+                prompt: prompt,
+                negativePrompt: negativePrompt,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
+                snapshotData: snapshotData
+            )
+            if commitPreparedIngest([item], deferSave: true) {
+                if !inheritedTags.isEmpty {
+                    addBatchTags(inheritedTags, to: [newID])
+                } else {
+                    saveContext()
+                }
+                onStorageMutated?()
+            }
+        } catch {
+            Log.storage.error("写入本地放大图库文件失败: \(String(describing: error))")
+        }
+        return newID
+    }
+
+    @concurrent
+    private static func writeUpscaledImageToDisk(
+        data: Data,
+        id: UUID,
+        format: ImageOutputFormat,
+        store: ApplicationSupportImageFileStore
+    ) async -> String? {
+        do {
+            let fileName = "\(id.uuidString).\(format.rawValue)"
+            _ = try store.saveImageData(data, fileName: fileName)
+            return fileName
+        } catch {
+            Log.storage.error("后台写入本地放大图库文件失败: \(String(describing: error))")
+            return nil
+        }
+    }
+
     /// 异步入库接口：在后台完成原图写盘、尺寸解析与快照编码，再回主线程提交 SwiftData 并等待落盘完成。
     @discardableResult
     func ingestGeneratedImagesAsync(
         _ images: [GeneratedImage],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String? = nil,
         resolvedDimensions: [(width: Int, height: Int)]? = nil
     ) async -> [UUID] {
@@ -278,6 +444,8 @@ final class GalleryModel {
                 images: images,
                 recordIDs: recordIDs,
                 params: params,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 resolvedDimensions: resolvedDimensions,
                 baseTimestamp: Date.now,
@@ -294,6 +462,8 @@ final class GalleryModel {
                 images: images,
                 recordIDs: recordIDs,
                 params: params,
+                stylePresetID: stylePresetID,
+                stylePresetName: stylePresetName,
                 stylePresetPrompt: stylePresetPrompt,
                 resolvedDimensions: resolvedDimensions,
                 baseTimestamp: Date.now,
@@ -528,21 +698,44 @@ final class GalleryModel {
     }
 
     func addBatchTag(_ rawTag: String, to targetIDs: Set<UUID>) {
-        let normalized = Self.normalizeTagName(rawTag)
-        guard !normalized.isEmpty, !targetIDs.isEmpty else { return }
+        addBatchTags([rawTag], to: targetIDs)
+    }
+
+    /// 一次性为目标作品追加多个标签并合并为单次 `saveContext()` 与单次增量刷新，避免循环重复落盘。
+    func addBatchTags(_ rawTags: [String], to targetIDs: Set<UUID>) {
+        guard !rawTags.isEmpty, !targetIDs.isEmpty else { return }
+        var normalizedTags: [String] = []
+        var seenLowercased: Set<String> = []
+        for rawTag in rawTags {
+            let normalized = Self.normalizeTagName(rawTag)
+            guard !normalized.isEmpty else { continue }
+            let key = normalized.lowercased()
+            if seenLowercased.insert(key).inserted {
+                normalizedTags.append(normalized)
+            }
+        }
+        guard !normalizedTags.isEmpty else { return }
 
         var mutatedIDs: Set<UUID> = []
         var addedTagCounts: [String: Int] = [:]
         for id in targetIDs {
             guard let record = recordsByID[id] else { continue }
-            if !record.customTags.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                record.customTags.append(normalized)
+            var didMutateRecord = false
+            for normalized in normalizedTags {
+                if !record.customTags.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                    record.customTags.append(normalized)
+                    didMutateRecord = true
+                    addedTagCounts[normalized, default: 0] += 1
+                }
+            }
+            if didMutateRecord {
                 updateSearchEntry(for: record)
                 mutatedIDs.insert(id)
-                addedTagCounts[normalized, default: 0] += 1
             }
         }
-        recordRecentTag(normalized)
+        for normalized in normalizedTags {
+            recordRecentTag(normalized)
+        }
         if !mutatedIDs.isEmpty {
             saveContext()
             applyIncrementalTagCounts(added: addedTagCounts, removed: [:])
@@ -745,6 +938,231 @@ final class GalleryModel {
         selectedCustomTags.removeAll()
     }
 
+    /// 选中某个画风配方作为图库索引条件（切回全部范围并清空其余过滤项，直观展示该配方产出的全部作品）。
+    func selectRecipeFilter(_ filter: GalleryRecipeFilter) {
+        guard !temporarilyHiddenRecipeIDs.contains(filter.id) else { return }
+        let trimmed = filter.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if selectedFilter != .all {
+            selectedFilter = .all
+        }
+        if !selectedCustomTags.isEmpty {
+            selectedCustomTags.removeAll()
+        }
+        if !searchText.isEmpty {
+            searchText = ""
+        }
+        selectedRecipeFilter = GalleryRecipeFilter(id: filter.id, name: trimmed)
+    }
+
+    func clearRecipeFilter() {
+        selectedRecipeFilter = nil
+    }
+
+    /// 计算作品当前应展示的画风配方归属（若配方处于待撤销删除状态则立即隐藏）。
+    func effectiveRecipeAttribution(
+        for record: GalleryRecord,
+        snapshot: GalleryGenerationSnapshot? = nil
+    ) -> GalleryRecipeFilter? {
+        guard let presetID = record.stylePresetID ?? snapshot?.stylePresetID,
+            !temporarilyHiddenRecipeIDs.contains(presetID)
+        else {
+            return nil
+        }
+        let rawName = record.stylePresetName ?? snapshot?.stylePresetName
+        guard let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return GalleryRecipeFilter(id: presetID, name: trimmed)
+    }
+
+    func recipeCount(for presetID: UUID) -> Int {
+        guard !temporarilyHiddenRecipeIDs.contains(presetID) else { return 0 }
+        var count = 0
+        for record in records where record.stylePresetID == presetID {
+            count += 1
+        }
+        return count
+    }
+
+    /// 同步配方 5 秒撤销删除窗口内的临时隐藏集合：期间图库隐藏对应配方归属且撤销可无损恢复。
+    func setTemporarilyHiddenRecipeIDs(_ ids: Set<UUID>) {
+        guard temporarilyHiddenRecipeIDs != ids else { return }
+        temporarilyHiddenRecipeIDs = ids
+        if let active = selectedRecipeFilter, ids.contains(active.id) {
+            selectedRecipeFilter = nil
+            return
+        }
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rebuildFilteredViewState()
+        } else {
+            gridContentMutationVersion &+= 1
+        }
+    }
+
+    /// 当用户重命名配方时，同步更新图库记录、快照与活跃配方索引名称（即使图库尚未懒加载也会落盘更新）。
+    func renameRecipeAttribution(id: UUID, to rawNewName: String) {
+        let trimmed = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if selectedRecipeFilter?.id == id {
+            selectedRecipeFilter = GalleryRecipeFilter(id: id, name: trimmed)
+        }
+        if let pending = pendingDeletion {
+            var changedPending = false
+            let updatedSnapshots = pending.snapshots.map { snapshot -> GalleryUndoDeletion.RecordSnapshot in
+                guard snapshot.stylePresetID == id else { return snapshot }
+                changedPending = true
+                let nextData = Self.updatingRecipeAttribution(
+                    in: snapshot.snapshotData,
+                    stylePresetID: id,
+                    stylePresetName: trimmed
+                )
+                return snapshot.withRecipeAttribution(
+                    stylePresetID: id,
+                    stylePresetName: trimmed,
+                    snapshotData: nextData
+                )
+            }
+            if changedPending {
+                pendingDeletion = GalleryUndoDeletion(id: pending.id, snapshots: updatedSnapshots)
+            }
+        }
+
+        if !hasLoaded {
+            var descriptor = FetchDescriptor<GalleryRecord>(
+                predicate: #Predicate<GalleryRecord> { $0.stylePresetID == id }
+            )
+            descriptor.includePendingChanges = true
+            guard let fetched = try? modelContext.fetch(descriptor), !fetched.isEmpty else { return }
+            for record in fetched {
+                record.stylePresetName = trimmed
+                record.snapshotData = Self.updatingRecipeAttribution(
+                    in: record.snapshotData,
+                    stylePresetID: id,
+                    stylePresetName: trimmed
+                )
+            }
+            saveContext()
+            return
+        }
+
+        var mutatedIDs: Set<UUID> = []
+        for record in records where record.stylePresetID == id {
+            guard record.stylePresetName != trimmed else { continue }
+            record.stylePresetName = trimmed
+            record.snapshotData = Self.updatingRecipeAttribution(
+                in: record.snapshotData,
+                stylePresetID: id,
+                stylePresetName: trimmed
+            )
+            updateSearchEntry(for: record)
+            mutatedIDs.insert(record.id)
+        }
+        guard !mutatedIDs.isEmpty else { return }
+        saveContext()
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rebuildFilteredViewState()
+        } else {
+            applyIncrementalRecordMutations(for: mutatedIDs)
+        }
+    }
+
+    /// 当配方被永久删除时，清除关联作品的配方归属标签与快照字段，绝不影响已生成的图片文件与提示词。
+    func clearRecipeAttribution(for presetIDs: Set<UUID>) {
+        guard !presetIDs.isEmpty else { return }
+        temporarilyHiddenRecipeIDs.subtract(presetIDs)
+
+        if let active = selectedRecipeFilter, presetIDs.contains(active.id) {
+            selectedRecipeFilter = nil
+        }
+
+        if let pending = pendingDeletion {
+            var changedPending = false
+            let updatedSnapshots = pending.snapshots.map { snapshot -> GalleryUndoDeletion.RecordSnapshot in
+                guard let presetID = snapshot.stylePresetID, presetIDs.contains(presetID) else {
+                    return snapshot
+                }
+                changedPending = true
+                let nextData = Self.updatingRecipeAttribution(
+                    in: snapshot.snapshotData,
+                    stylePresetID: nil,
+                    stylePresetName: nil
+                )
+                return snapshot.withRecipeAttribution(
+                    stylePresetID: nil,
+                    stylePresetName: nil,
+                    snapshotData: nextData
+                )
+            }
+            if changedPending {
+                pendingDeletion = GalleryUndoDeletion(id: pending.id, snapshots: updatedSnapshots)
+            }
+        }
+
+        if !hasLoaded {
+            var descriptor = FetchDescriptor<GalleryRecord>(
+                predicate: #Predicate<GalleryRecord> { $0.stylePresetID != nil }
+            )
+            descriptor.includePendingChanges = true
+            guard let fetched = try? modelContext.fetch(descriptor), !fetched.isEmpty else { return }
+            var didMutate = false
+            for record in fetched {
+                guard let presetID = record.stylePresetID, presetIDs.contains(presetID) else { continue }
+                record.stylePresetID = nil
+                record.stylePresetName = nil
+                record.snapshotData = Self.updatingRecipeAttribution(
+                    in: record.snapshotData,
+                    stylePresetID: nil,
+                    stylePresetName: nil
+                )
+                didMutate = true
+            }
+            if didMutate {
+                saveContext()
+            }
+            return
+        }
+
+        var mutatedIDs: Set<UUID> = []
+        for record in records {
+            guard let presetID = record.stylePresetID, presetIDs.contains(presetID) else { continue }
+            record.stylePresetID = nil
+            record.stylePresetName = nil
+            record.snapshotData = Self.updatingRecipeAttribution(
+                in: record.snapshotData,
+                stylePresetID: nil,
+                stylePresetName: nil
+            )
+            updateSearchEntry(for: record)
+            mutatedIDs.insert(record.id)
+        }
+        guard !mutatedIDs.isEmpty else { return }
+        saveContext()
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rebuildFilteredViewState()
+        } else {
+            applyIncrementalRecordMutations(for: mutatedIDs)
+        }
+    }
+
+    private static func updatingRecipeAttribution(
+        in rawSnapshotData: Data,
+        stylePresetID: UUID?,
+        stylePresetName: String?
+    ) -> Data {
+        guard !rawSnapshotData.isEmpty,
+            var decoded = try? JSONDecoder().decode(GalleryGenerationSnapshot.self, from: rawSnapshotData)
+        else {
+            return rawSnapshotData
+        }
+        decoded.stylePresetID = stylePresetID
+        decoded.stylePresetName = stylePresetName
+        return (try? JSONEncoder().encode(decoded)) ?? rawSnapshotData
+    }
+
     /// 跳过防抖等待，立即在后台完成文本过滤与词库中译英反查并写回界面状态。
     func applySearchNow() async {
         searchTask?.cancel()
@@ -765,6 +1183,8 @@ final class GalleryModel {
         let entries = orderedSearchEntries()
         let favoritesOnly = selectedFilter == .favorites
         let selectedTags = selectedCustomTags
+        let selectedRecipeID = selectedRecipeFilter?.id
+        let hiddenRecipeIDs = temporarilyHiddenRecipeIDs
 
         let catalogMatches: Set<String>
         if !cleanTagQuery.isEmpty {
@@ -783,6 +1203,8 @@ final class GalleryModel {
             cleanTagQuery: cleanTagQuery,
             favoritesOnly: favoritesOnly,
             selectedTags: selectedTags,
+            selectedRecipeID: selectedRecipeID,
+            hiddenRecipeIDs: hiddenRecipeIDs,
             catalogMatches: catalogMatches
         )
         guard !Task.isCancelled, searchGeneration == generation else { return }
@@ -812,13 +1234,111 @@ final class GalleryModel {
     }
 
     func deleteRecords(ids: Set<UUID>) {
+        let removed = removeRecordsFromContextAndMemory(ids: ids)
+        guard !removed.isEmpty else { return }
+        deleteImageFilesOnDisk(fileNames: removed.map(\.fileName))
+    }
+
+    /// 可撤销删除指定作品：立即从 SwiftData 与界面可见集合移除并平滑衔接大图焦点，
+    /// 但暂留原图磁盘文件至撤销窗口到期或显式提交，支持窗口期内零损恢复。
+    func deleteRecordsWithUndo(
+        ids: Set<UUID>,
+        autoCommitDelay: Duration? = .seconds(5)
+    ) {
         guard !ids.isEmpty else { return }
+        if pendingDeletion != nil {
+            commitPendingDeletion()
+        }
+
+        let removed = removeRecordsFromContextAndMemory(ids: ids)
+        guard !removed.isEmpty else { return }
+
+        let deletion = GalleryUndoDeletion(snapshots: removed)
+        pendingDeletion = deletion
+        pendingDeletionCommitTask?.cancel()
+        if let autoCommitDelay {
+            let deletionID = deletion.id
+            pendingDeletionCommitTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: autoCommitDelay)
+                } catch {
+                    return
+                }
+                guard let self, self.pendingDeletion?.id == deletionID else { return }
+                self.commitPendingDeletion()
+            }
+        } else {
+            pendingDeletionCommitTask = nil
+        }
+    }
+
+    /// 撤销最近一次图库删图：利用暂存快照与完好保留的原图文件重建 SwiftData 记录并恢复排序、标签与筛选态；返回首个恢复作品 ID。
+    @discardableResult
+    func undoPendingDeletion() -> UUID? {
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
+        guard let pending = pendingDeletion else { return nil }
+        pendingDeletion = nil
+
+        var addedTagCounts: [String: Int] = [:]
+        var restoredIDs: [UUID] = []
+
+        for snapshot in pending.snapshots {
+            guard recordsByID[snapshot.id] == nil else { continue }
+            let record = snapshot.makeRecord()
+            modelContext.insert(record)
+            records.append(record)
+            recordsByID[record.id] = record
+            updateSearchEntry(for: record)
+            for tag in record.customTags where !tag.isEmpty {
+                addedTagCounts[tag, default: 0] += 1
+            }
+            restoredIDs.append(record.id)
+        }
+
+        guard !restoredIDs.isEmpty else { return nil }
+        records.sort { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt > rhs.createdAt
+            }
+            return lhs.id.uuidString > rhs.id.uuidString
+        }
+        saveContext()
+        applyIncrementalTagCounts(added: addedTagCounts, removed: [:])
+        rebuildFilteredViewState()
+        return restoredIDs.first
+    }
+
+    /// 提交当前待撤销的图库删图，正式清缓存并在后台删除原图文件。
+    func commitPendingDeletion() {
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
+        guard let pending = pendingDeletion else { return }
+        pendingDeletion = nil
+
+        let activeFileNames = Set(records.map(\.fileName))
+        let filesToDelete = pending.fileNames.filter { !$0.isEmpty && !activeFileNames.contains($0) }
+        guard !filesToDelete.isEmpty else { return }
+        deleteImageFilesOnDisk(fileNames: filesToDelete)
+    }
+
+    func deleteSelectedRecords() {
+        deleteRecords(ids: selectedIDs)
+    }
+
+    func deleteSelectedRecordsWithUndo(autoCommitDelay: Duration? = .seconds(5)) {
+        deleteRecordsWithUndo(ids: selectedIDs, autoCommitDelay: autoCommitDelay)
+    }
+
+    private func removeRecordsFromContextAndMemory(ids: Set<UUID>) -> [GalleryUndoDeletion.RecordSnapshot] {
+        guard !ids.isEmpty else { return [] }
         let targets = ids.compactMap { recordsByID[$0] }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else { return [] }
+        invalidatePendingSearch()
 
         let previousFilteredIDs = filteredRecords.map(\.id)
         let deletedViewerIndex = viewerRecordID.flatMap { previousFilteredIDs.firstIndex(of: $0) }
-        let fileNames = targets.map(\.fileName)
+        let snapshots = targets.map { GalleryUndoDeletion.RecordSnapshot(record: $0) }
         var removedTagCounts: [String: Int] = [:]
 
         for record in targets {
@@ -860,12 +1380,22 @@ final class GalleryModel {
         if records.isEmpty {
             exitSelectionMode()
         }
+        return snapshots
+    }
 
+    private func deleteImageFilesOnDisk(fileNames: [String]) {
+        guard !fileNames.isEmpty else { return }
         GalleryImagePipeline.removeCachedImages(for: fileNames, imageFiles: imageFiles)
 
         // 磁盘删图移出主线程，避免批量删除阻塞 UI 帧率
         if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
+            pendingDiskOperationCount += 1
             Task { [weak self] in
+                defer {
+                    if let self {
+                        self.pendingDiskOperationCount = max(0, self.pendingDiskOperationCount - 1)
+                    }
+                }
                 await Self.deleteFilesOnDisk(fileNames: fileNames, store: diskStore)
                 self?.onStorageMutated?()
             }
@@ -881,12 +1411,20 @@ final class GalleryModel {
         }
     }
 
-    func deleteSelectedRecords() {
-        deleteRecords(ids: selectedIDs)
-    }
-
     func deleteAllRecords() {
+        var fileNamesToDelete = Set(records.map(\.fileName))
+        if let pendingDeletion {
+            fileNamesToDelete.formUnion(pendingDeletion.fileNames)
+        }
+        fileNamesToDelete.formUnion(pendingRollbackFileNames)
+        if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
+            fileNamesToDelete.formUnion(diskStore.snapshotImageFileNames())
+        }
+
         clearGeneration &+= 1
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
+        pendingDeletion = nil
         deferredSaveTask?.cancel()
         deferredSaveTask = nil
         pendingRollbackFileNames.removeAll()
@@ -907,6 +1445,7 @@ final class GalleryModel {
         searchEntriesByID.removeAll()
         selectedIDs.removeAll()
         selectedCustomTags.removeAll()
+        selectedRecipeFilter = nil
         matchedCatalogEnglishTags.removeAll()
         isSelecting = false
         isViewerPresented = false
@@ -919,6 +1458,7 @@ final class GalleryModel {
         GalleryImagePipeline.clearAllCaches()
 
         if let diskStore = imageFiles as? ApplicationSupportImageFileStore {
+            let snapshotFileNames = Array(fileNamesToDelete)
             pendingDiskOperationCount += 1
             Task { [weak self] in
                 defer {
@@ -926,7 +1466,7 @@ final class GalleryModel {
                         self.pendingDiskOperationCount = max(0, self.pendingDiskOperationCount - 1)
                     }
                 }
-                await Self.removeAllFilesOnDisk(store: diskStore)
+                await Self.deleteFilesOnDisk(fileNames: snapshotFileNames, store: diskStore)
                 self?.onStorageMutated?()
             }
         } else {
@@ -991,6 +1531,19 @@ final class GalleryModel {
         records
             .filter { selectedIDs.contains($0.id) }
             .compactMap { shareItem(for: $0) }
+    }
+
+    /// 按需构造可供原生 `UIActivityViewController` 分享的文件 URL 或图像数据（避免在多选拖选期间每帧 O(N) 构造 ShareLink 数组）。
+    func shareActivityItemsForSelected() -> [Any] {
+        var result: [Any] = []
+        for record in records where selectedIDs.contains(record.id) && !record.fileName.isEmpty {
+            if let fileURL = imageFiles.imageFileURL(fileName: record.fileName) {
+                result.append(fileURL)
+            } else if let data = try? imageFiles.loadImageData(fileName: record.fileName), !data.isEmpty {
+                result.append(data)
+            }
+        }
+        return result
     }
 
     func saveRecordsToPhotos(ids: Set<UUID>) async {
@@ -1066,18 +1619,26 @@ final class GalleryModel {
     private func rebuildRecordIndices() {
         var byID: [UUID: GalleryRecord] = [:]
         byID.reserveCapacity(records.count)
-        var entries: [UUID: GallerySearchEntry] = [:]
-        entries.reserveCapacity(records.count)
         for record in records {
             byID[record.id] = record
-            entries[record.id] = GallerySearchEntry(record: record)
         }
         recordsByID = byID
-        searchEntriesByID = entries
+        // 首屏冷加载延迟构建全量搜索条目索引：仅在用户实际执行搜索时按需惰性构建并缓存
+        searchEntriesByID.removeAll(keepingCapacity: false)
     }
 
     private func updateSearchEntry(for record: GalleryRecord) {
+        guard !searchEntriesByID.isEmpty else { return }
         searchEntriesByID[record.id] = GallerySearchEntry(record: record)
+    }
+
+    /// 作废一切在途异步搜索任务，防止晚到的旧词库反查结果覆写最新的筛选、收藏、删图或入库状态。
+    private func invalidatePendingSearch() {
+        if searchTask != nil {
+            searchTask?.cancel()
+            searchTask = nil
+        }
+        searchGeneration &+= 1
     }
 
     private func orderedSearchEntries() -> [GallerySearchEntry] {
@@ -1111,6 +1672,7 @@ final class GalleryModel {
     }
 
     private func rebuildFilteredViewState() {
+        invalidatePendingSearch()
         let matched = filteredRecords(searchQuery: searchText)
         applyFilteredRecords(matched)
     }
@@ -1238,12 +1800,24 @@ final class GalleryModel {
                 return false
             }
         }
+        if let selectedRecipeID = selectedRecipeFilter?.id {
+            guard record.stylePresetID == selectedRecipeID, !temporarilyHiddenRecipeIDs.contains(selectedRecipeID)
+            else {
+                return false
+            }
+        }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
         let entry = searchEntriesByID[record.id] ?? GallerySearchEntry(record: record)
         let cleanTagQuery = Self.normalizeTagName(query)
         let lowercasedQuery = query.lowercased()
         if entry.lowercasedSearchBlob.contains(lowercasedQuery) {
+            return true
+        }
+        if let lowercasedRecipeName = entry.lowercasedRecipeName,
+            !(entry.stylePresetID.map { temporarilyHiddenRecipeIDs.contains($0) } ?? false),
+            lowercasedRecipeName.contains(lowercasedQuery)
+        {
             return true
         }
         if !cleanTagQuery.isEmpty {
@@ -1266,6 +1840,7 @@ final class GalleryModel {
     /// 2) 仅当筛选命中集合变化时才对变更记录执行定点插入/移除。
     private func applyIncrementalRecordMutations(for ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
+        invalidatePendingSearch()
 
         var inPlaceUpdatedIDs: Set<UUID> = []
         var idsToRemove: Set<UUID> = []
@@ -1484,6 +2059,8 @@ final class GalleryModel {
             let entries = self.orderedSearchEntries()
             let favoritesOnly = self.selectedFilter == .favorites
             let selectedTags = self.selectedCustomTags
+            let selectedRecipeID = self.selectedRecipeFilter?.id
+            let hiddenRecipeIDs = self.temporarilyHiddenRecipeIDs
 
             let initialIDs = await Self.executeBackgroundFilter(
                 entries: entries,
@@ -1491,6 +2068,8 @@ final class GalleryModel {
                 cleanTagQuery: cleanTagQuery,
                 favoritesOnly: favoritesOnly,
                 selectedTags: selectedTags,
+                selectedRecipeID: selectedRecipeID,
+                hiddenRecipeIDs: hiddenRecipeIDs,
                 catalogMatches: []
             )
             guard !Task.isCancelled, self.searchGeneration == generation else { return }
@@ -1513,6 +2092,8 @@ final class GalleryModel {
                 cleanTagQuery: cleanTagQuery,
                 favoritesOnly: favoritesOnly,
                 selectedTags: selectedTags,
+                selectedRecipeID: selectedRecipeID,
+                hiddenRecipeIDs: hiddenRecipeIDs,
                 catalogMatches: nextMatches
             )
             guard !Task.isCancelled, self.searchGeneration == generation else { return }
@@ -1525,6 +2106,7 @@ final class GalleryModel {
 
     @discardableResult
     private func commitPreparedIngest(_ prepared: [PreparedGalleryIngest], deferSave: Bool) -> Bool {
+        invalidatePendingSearch()
         var insertedRecords: [GalleryRecord] = []
         insertedRecords.reserveCapacity(prepared.count)
         let writtenFileNames = prepared.map(\.fileName)
@@ -1541,6 +2123,8 @@ final class GalleryModel {
                 prompt: item.prompt,
                 negativePrompt: item.negativePrompt,
                 isFavorite: false,
+                stylePresetID: item.stylePresetID,
+                stylePresetName: item.stylePresetName,
                 snapshotData: item.snapshotData
             )
             modelContext.insert(record)
@@ -1671,6 +2255,8 @@ final class GalleryModel {
         cleanTagQuery: String,
         favoritesOnly: Bool,
         selectedTags: Set<String>,
+        selectedRecipeID: UUID? = nil,
+        hiddenRecipeIDs: Set<UUID> = [],
         catalogMatches: Set<String>
     ) async -> [UUID] {
         await GalleryBackgroundWorker.executeBackgroundFilter(
@@ -1679,6 +2265,8 @@ final class GalleryModel {
             cleanTagQuery: cleanTagQuery,
             favoritesOnly: favoritesOnly,
             selectedTags: selectedTags,
+            selectedRecipeID: selectedRecipeID,
+            hiddenRecipeIDs: hiddenRecipeIDs,
             catalogMatches: catalogMatches
         )
     }
@@ -1689,6 +2277,8 @@ final class GalleryModel {
         cleanTagQuery: String,
         favoritesOnly: Bool,
         selectedTags: Set<String>,
+        selectedRecipeID: UUID? = nil,
+        hiddenRecipeIDs: Set<UUID> = [],
         catalogMatches: Set<String>
     ) -> [UUID] {
         GalleryBackgroundWorker.filterSearchEntries(
@@ -1697,6 +2287,8 @@ final class GalleryModel {
             cleanTagQuery: cleanTagQuery,
             favoritesOnly: favoritesOnly,
             selectedTags: selectedTags,
+            selectedRecipeID: selectedRecipeID,
+            hiddenRecipeIDs: hiddenRecipeIDs,
             catalogMatches: catalogMatches
         )
     }
@@ -1705,6 +2297,8 @@ final class GalleryModel {
         images: [GeneratedImage],
         recordIDs: [UUID],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         resolvedDimensions: [(width: Int, height: Int)]?,
         baseTimestamp: Date,
@@ -1714,6 +2308,8 @@ final class GalleryModel {
             images: images,
             recordIDs: recordIDs,
             params: params,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             resolvedDimensions: resolvedDimensions,
             baseTimestamp: baseTimestamp,
@@ -1725,6 +2321,8 @@ final class GalleryModel {
         images: [GeneratedImage],
         recordIDs: [UUID],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         resolvedDimensions: [(width: Int, height: Int)]?,
         baseTimestamp: Date,
@@ -1734,6 +2332,8 @@ final class GalleryModel {
             images: images,
             recordIDs: recordIDs,
             params: params,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             resolvedDimensions: resolvedDimensions,
             baseTimestamp: baseTimestamp,
@@ -1743,10 +2343,6 @@ final class GalleryModel {
 
     private static func deleteFilesOnDisk(fileNames: [String], store: ApplicationSupportImageFileStore) async {
         await GalleryBackgroundWorker.deleteFilesOnDisk(fileNames: fileNames, store: store)
-    }
-
-    private static func removeAllFilesOnDisk(store: ApplicationSupportImageFileStore) async {
-        await GalleryBackgroundWorker.removeAllFilesOnDisk(store: store)
     }
 
     nonisolated private static func normalizeTagName(_ raw: String) -> String {

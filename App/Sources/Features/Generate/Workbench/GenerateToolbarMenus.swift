@@ -17,9 +17,12 @@ struct GenerateServerMenu: View {
                         set: { _ in model.selectServer(profile.id) }
                     )
                 ) {
-                    Label(
-                        serverMenuTitle(for: profile),
-                        systemImage: profile.kind == .official ? AppSymbols.serverOfficial : AppSymbols.serverCustom
+                    Text(profile.name)
+                    if let subtitle = serverMenuSubtitle(for: profile) {
+                        Text(subtitle)
+                    }
+                    Image(
+                        systemName: profile.kind == .official ? AppSymbols.serverOfficial : AppSymbols.serverCustom
                     )
                 }
             }
@@ -37,15 +40,15 @@ struct GenerateServerMenu: View {
         .accessibilityIdentifier(AccessibilityID.Generate.serverMenu)
     }
 
-    private func serverMenuTitle(for profile: ServerProfile) -> String {
+    private func serverMenuSubtitle(for profile: ServerProfile) -> String? {
         guard profile.id == model.settings.activeServerID, let subscription = model.settings.subscription else {
-            return profile.name
+            return nil
         }
         let anlasText = subscription.totalAnlas.formatted()
         if let usagePercent = subscription.signedUsagePercent {
-            return "\(profile.name)（\(anlasText) · V5 \(usagePercent)%）"
+            return "\(anlasText) · V5 \(usagePercent)%"
         }
-        return "\(profile.name)（\(anlasText)）"
+        return anlasText
     }
 
     private var serverChipLabel: some View {
@@ -69,12 +72,12 @@ struct GenerateServerMenu: View {
                 Text(subscription.totalAnlas.formatted())
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-                    .contentTransition(.numericText())
+                    .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .animation(
-                        reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.22),
+                        AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.22),
                         value: subscription.totalAnlas
                     )
             } else {
@@ -243,6 +246,7 @@ struct GenerateMoreActionsMenuButton: View {
     let onOpenSketchCanvas: () -> Void
     let onGenerateVariations: () -> Void
     let onOpenRefine: () -> Void
+    var onLocalUpscale: (() -> Void)? = nil
     var onSaveStylePreset: (() -> Void)? = nil
     var onImg2Prompt: (() -> Void)? = nil
     let onSaveToPhotos: () -> Void
@@ -256,6 +260,7 @@ struct GenerateMoreActionsMenuButton: View {
                 onOpenSketchCanvas: onOpenSketchCanvas,
                 onGenerateVariations: onGenerateVariations,
                 onOpenRefine: onOpenRefine,
+                onLocalUpscale: onLocalUpscale,
                 onSaveStylePreset: onSaveStylePreset,
                 onImg2Prompt: onImg2Prompt,
                 onSaveToPhotos: onSaveToPhotos

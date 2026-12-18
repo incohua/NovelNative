@@ -205,6 +205,13 @@ nonisolated enum ReferenceImageNormalizer {
             return nil
         }
 
+        let orientation: Int
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        } else {
+            orientation = 1
+        }
+
         let decodeOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -214,7 +221,8 @@ nonisolated enum ReferenceImageNormalizer {
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, decodeOptions as CFDictionary) else {
             return nil
         }
-        if cgImage.width == width && cgImage.height == height {
+        // 仅当像素宽高已一致且原始字节不含 EXIF 旋转时原样透传；否则必须重新编码以固化旋转后的像素方向
+        if cgImage.width == width && cgImage.height == height && orientation == 1 {
             return rawData
         }
 

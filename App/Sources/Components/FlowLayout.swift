@@ -1,27 +1,64 @@
 import SwiftUI
 
-/// 自动换行的流式标签布局，用于标签胶囊多行平铺展示。
+/// 自动换行的流式标签布局，通过 `LayoutCache` 复用同宽多阶段测量结果，避免 100+ 标签重复 `sizeThatFits`。
 nonisolated struct FlowLayout: Layout {
+    struct Cache {
+        var cachedMaxWidth: CGFloat = -1
+        var cachedSizes: [CGSize] = []
+        var cachedArrangementSize: CGSize = .zero
+        var cachedOrigins: [CGPoint] = []
+    }
+
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 8
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.cachedMaxWidth = -1
+        cache.cachedSizes.removeAll(keepingCapacity: true)
+        cache.cachedOrigins.removeAll(keepingCapacity: true)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
-        let layout = arrange(subviews: subviews, maxWidth: maxWidth)
+        let layout = arrangeIfNeeded(subviews: subviews, maxWidth: maxWidth, cache: &cache)
         return layout.size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrange(subviews: subviews, maxWidth: bounds.width)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let layout = arrangeIfNeeded(subviews: subviews, maxWidth: bounds.width, cache: &cache)
         for (index, origin) in layout.origins.enumerated() where index < subviews.count {
+            let measured = index < cache.cachedSizes.count ? cache.cachedSizes[index] : nil
+            let itemProposal =
+                if let measured {
+                    ProposedViewSize(width: measured.width, height: measured.height)
+                } else {
+                    ProposedViewSize(width: bounds.width, height: nil)
+                }
             subviews[index].place(
                 at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: ProposedViewSize(width: bounds.width, height: nil)
+                proposal: itemProposal
             )
         }
     }
 
-    private func arrange(subviews: Subviews, maxWidth: CGFloat) -> (size: CGSize, origins: [CGPoint]) {
+    private func arrangeIfNeeded(
+        subviews: Subviews,
+        maxWidth: CGFloat,
+        cache: inout Cache
+    ) -> (size: CGSize, origins: [CGPoint]) {
+        let sameWidth =
+            (maxWidth.isInfinite && cache.cachedMaxWidth.isInfinite)
+            || abs(cache.cachedMaxWidth - maxWidth) < 0.25
+        if sameWidth && cache.cachedOrigins.count == subviews.count && cache.cachedSizes.count == subviews.count {
+            return (cache.cachedArrangementSize, cache.cachedOrigins)
+        }
+
+        var sizes: [CGSize] = []
+        sizes.reserveCapacity(subviews.count)
         var origins: [CGPoint] = []
         origins.reserveCapacity(subviews.count)
 
@@ -29,9 +66,11 @@ nonisolated struct FlowLayout: Layout {
         var cursorY: CGFloat = 0
         var rowHeight: CGFloat = 0
         var totalWidth: CGFloat = 0
+        let itemProposal = ProposedViewSize(width: maxWidth, height: nil)
 
         for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let size = subview.sizeThatFits(itemProposal)
+            sizes.append(size)
             if cursorX > 0 && cursorX + size.width > maxWidth {
                 cursorX = 0
                 cursorY += rowHeight + verticalSpacing
@@ -44,6 +83,11 @@ nonisolated struct FlowLayout: Layout {
         }
 
         let finalHeight = subviews.isEmpty ? 0 : cursorY + rowHeight
-        return (CGSize(width: totalWidth, height: finalHeight), origins)
+        let finalSize = CGSize(width: totalWidth, height: finalHeight)
+        cache.cachedMaxWidth = maxWidth
+        cache.cachedSizes = sizes
+        cache.cachedArrangementSize = finalSize
+        cache.cachedOrigins = origins
+        return (finalSize, origins)
     }
 }

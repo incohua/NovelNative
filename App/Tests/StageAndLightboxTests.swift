@@ -288,4 +288,104 @@ struct StageAndLightboxTests {
         #expect(abs(container.imageView.frame.width - 200) < 1)
         #expect(abs(container.imageView.frame.height - 100) < 1)
     }
+
+    @Test("InpaintMaskState 增量缓存 hasPaintedRegion 在画笔、橡皮、撤销、重做与反选下均精确一致")
+    func inpaintMaskStateIncrementalHasPaintedRegionMatchesPixelTruth() {
+        var mask = InpaintMaskState()
+        #expect(!mask.hasPaintedRegion)
+
+        let brushStroke = MaskStroke(
+            points: [CGPoint(x: 0.5, y: 0.5)],
+            normalizedLineWidth: 0.12,
+            isEraser: false
+        )
+        mask.appendStroke(brushStroke)
+        #expect(mask.hasPaintedRegion)
+
+        // 用更粗橡皮完整擦掉同一位置后 hasPaintedRegion 必须回到 false
+        let eraseStroke = MaskStroke(
+            points: [CGPoint(x: 0.5, y: 0.5)],
+            normalizedLineWidth: 0.30,
+            isEraser: true
+        )
+        mask.appendStroke(eraseStroke)
+        #expect(!mask.hasPaintedRegion)
+
+        // 撤销橡皮 -> 恢复 true；重做橡皮 -> 回到 false
+        mask.undo()
+        #expect(mask.hasPaintedRegion)
+        mask.redo()
+        #expect(!mask.hasPaintedRegion)
+
+        // 反选蒙版 -> true；清空 -> false
+        mask.toggleInverted()
+        #expect(mask.hasPaintedRegion)
+        mask.clear()
+        #expect(!mask.hasPaintedRegion)
+    }
+
+    @Test("GeneratedImagePagingContainerView 基于稳定身份准确计算纯删除下标")
+    func generatedImagePagingDeletionDiffUsesStableIdentity() {
+        let img0 = makeImage(tag: 1, seed: 100)
+        let img1 = makeImage(tag: 2, seed: 200)
+        let img2 = makeImage(tag: 3, seed: 300)
+        let oldIDs = [img0, img1, img2].map(GeneratedImageStableID.init)
+        let afterDeleteFirst = [img1, img2].map(GeneratedImageStableID.init)
+        #expect(GeneratedImagePagingContainerView.deletedIndices(from: oldIDs, to: afterDeleteFirst) == [0])
+
+        let afterDeleteMiddle = [img0, img2].map(GeneratedImageStableID.init)
+        #expect(GeneratedImagePagingContainerView.deletedIndices(from: oldIDs, to: afterDeleteMiddle) == [1])
+    }
+
+    @Test("单图灯箱删除并关闭后，通过 GenerateModel 撤销可同步恢复主画布成图与图库记录")
+    func singleImageLightboxDeleteUndoRestoresStageAndGallery() {
+        let gallery = TestModelFactory.makeGalleryModel()
+        let model = TestModelFactory.makeGenerateModel()
+        let recordID = UUID()
+        let onlyImage = GeneratedImage(
+            data: Data([0x89, 0x50, 0x4E, 0x47, 0x77, 0x88]),
+            index: 0,
+            seed: 4242,
+            format: .png,
+            galleryRecordID: recordID
+        )
+        let params = ImageGenerationParams(model: .v45Full, prompt: "solo artwork")
+        gallery.ingestGeneratedImages([onlyImage], params: params)
+        model.acceptProducedImages([onlyImage], usedParams: params)
+        model.isLightboxPresented = true
+
+        gallery.deleteRecordsWithUndo(ids: [recordID], autoCommitDelay: nil)
+        model.recordStageImageDeletion(
+            image: onlyImage,
+            index: 0,
+            hadGalleryRecord: true,
+            autoClearDelay: nil
+        )
+        model.removeCompletedImage(at: 0)
+
+        #expect(model.phase == .idle)
+        #expect(!model.isLightboxPresented)
+        #expect(gallery.record(for: recordID) == nil)
+        #expect(model.pendingStageImageDeletion != nil)
+
+        // 主画布点击撤销 -> 图库与主画布同步恢复
+        let restored = model.undoPendingStageImageDeletion(gallery: gallery)
+        #expect(restored)
+        #expect(model.phase.selectedImage?.galleryRecordID == recordID)
+        #expect(gallery.record(for: recordID) != nil)
+        #expect(model.pendingStageImageDeletion == nil)
+    }
+
+    @Test("GalleryViewerDeletionDiff.insertedIndices 精确识别撤销恢复后的局部插入下标")
+    func galleryViewerInsertionDiffIdentifiesUndoInsertedIndices() {
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+        let d = UUID()
+
+        #expect(GalleryViewerDeletionDiff.insertedIndices(from: [a, c], to: [a, b, c]) == [1])
+        #expect(GalleryViewerDeletionDiff.insertedIndices(from: [b], to: [a, b, c]) == [0, 2])
+        #expect(GalleryViewerDeletionDiff.insertedIndices(from: [a, b], to: [a, b]) == nil)
+        #expect(GalleryViewerDeletionDiff.insertedIndices(from: [a, b, c], to: [a, d, b]) == nil)
+    }
 }

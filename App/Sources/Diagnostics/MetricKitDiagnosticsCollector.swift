@@ -13,31 +13,36 @@ nonisolated struct MetricKitDiagnosticSummary: Codable, Equatable, Sendable {
     var callStackSummary: String?
 }
 
-/// 采集系统 MetricKit 崩溃与卡顿诊断载荷并本地保留最近摘要，供用户在「关于」页按需导出脱敏报告。
+/// 采集系统 MetricKit 崩溃与卡顿诊断载荷并纯本地保留最近 5 份摘要（零网络上传），供用户在「关于」页按需导出脱敏报告。
 nonisolated final class MetricKitDiagnosticsCollector: NSObject, MXMetricManagerSubscriber, Sendable {
+    struct ReportCounts: Equatable, Sendable {
+        var summaryCount: Int
+        var crashCount: Int
+        var hangCount: Int
+
+        static let empty = ReportCounts(summaryCount: 0, crashCount: 0, hangCount: 0)
+    }
+
     static let shared = MetricKitDiagnosticsCollector()
 
     private struct CollectorState: Sendable {
         var hasStarted = false
+        var hasLoadedFromDisk = false
         var summaries: [MetricKitDiagnosticSummary] = []
     }
 
     private let state = Mutex(CollectorState())
     private let storageFileURL: URL?
 
-    private static let maxStoredSummaries = 5
+    static let maxStoredSummaries = 5
     private static let maxCallStackSummaryLength = 600
 
     init(storageFileURL: URL? = MetricKitDiagnosticsCollector.defaultStorageFileURL()) {
         self.storageFileURL = storageFileURL
         super.init()
-        let initial = Self.loadPersistedSummaries(from: storageFileURL)
-        if !initial.isEmpty {
-            state.withLock { $0.summaries = initial }
-        }
     }
 
-    /// 幂等注册 MetricKit 订阅者；重复调用安全无副作用。
+    /// 幂等注册 MetricKit 订阅者；仅在生产 `dependencies.isLive` 路径调用，初始化阶段零同步磁盘读取。
     func start() {
         let shouldRegister = state.withLock { current -> Bool in
             guard !current.hasStarted else { return false }
@@ -48,20 +53,58 @@ nonisolated final class MetricKitDiagnosticsCollector: NSObject, MXMetricManager
         MXMetricManager.shared.add(self)
     }
 
-    /// 返回最近保留的 MetricKit 脱敏诊断摘要（按接收先后倒序）。
+    /// 返回最近保留的 MetricKit 脱敏诊断摘要（按接收先后倒序，首次访问时按需加载本地缓存）。
     func recentSummaries() -> [MetricKitDiagnosticSummary] {
-        let inMemory = state.withLock { $0.summaries }
-        if !inMemory.isEmpty {
-            return inMemory
+        if let loaded = state.withLock({ $0.hasLoadedFromDisk ? $0.summaries : nil }) {
+            return loaded
         }
-        return Self.loadPersistedSummaries(from: storageFileURL)
+        let diskSummaries = Self.loadPersistedSummaries(from: storageFileURL)
+        return state.withLock { current in
+            if !current.hasLoadedFromDisk {
+                current.hasLoadedFromDisk = true
+                if current.summaries.isEmpty {
+                    current.summaries = diskSummaries
+                } else {
+                    var merged = current.summaries + diskSummaries
+                    if merged.count > Self.maxStoredSummaries {
+                        merged = Array(merged.prefix(Self.maxStoredSummaries))
+                    }
+                    current.summaries = merged
+                }
+            }
+            return current.summaries
+        }
     }
 
-    func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        guard !payloads.isEmpty else { return }
-        let newSummaries = payloads.map(Self.summarizePayload)
+    /// 汇总本地已捕获崩溃与卡顿报告计数。
+    func storedReportCounts() -> ReportCounts {
+        let summaries = recentSummaries()
+        guard !summaries.isEmpty else { return .empty }
+        var totalCrashes = 0
+        var totalHangs = 0
+        for item in summaries {
+            totalCrashes += item.crashCount
+            totalHangs += item.hangCount
+        }
+        return ReportCounts(
+            summaryCount: summaries.count,
+            crashCount: totalCrashes,
+            hangCount: totalHangs
+        )
+    }
+
+    /// 将新收到的脱敏诊断摘要合入最近列表并滚动保留最多 5 份落盘。
+    func recordSummaries(_ newSummaries: [MetricKitDiagnosticSummary]) {
+        guard !newSummaries.isEmpty else { return }
+        let existingDisk: [MetricKitDiagnosticSummary] =
+            state.withLock({ $0.hasLoadedFromDisk })
+            ? []
+            : Self.loadPersistedSummaries(from: storageFileURL)
+
         let persisted = state.withLock { current -> [MetricKitDiagnosticSummary] in
-            var merged = newSummaries + current.summaries
+            let base = current.hasLoadedFromDisk ? current.summaries : (current.summaries + existingDisk)
+            current.hasLoadedFromDisk = true
+            var merged = newSummaries + base
             if merged.count > Self.maxStoredSummaries {
                 merged = Array(merged.prefix(Self.maxStoredSummaries))
             }
@@ -69,6 +112,11 @@ nonisolated final class MetricKitDiagnosticsCollector: NSObject, MXMetricManager
             return merged
         }
         Self.savePersistedSummaries(persisted, to: storageFileURL)
+    }
+
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        guard !payloads.isEmpty else { return }
+        recordSummaries(payloads.map(Self.summarizePayload))
     }
 
     private static func summarizePayload(_ payload: MXDiagnosticPayload) -> MetricKitDiagnosticSummary {

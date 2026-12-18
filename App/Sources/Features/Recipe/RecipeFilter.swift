@@ -5,6 +5,7 @@ enum RecipeFilter: String, Hashable, CaseIterable, Sendable {
     case all
     case favorites
     case withVibe
+    case archived
 
     var title: String {
         switch self {
@@ -14,6 +15,8 @@ enum RecipeFilter: String, Hashable, CaseIterable, Sendable {
             String(localized: "收藏")
         case .withVibe:
             String(localized: "含参考图")
+        case .archived:
+            String(localized: "已归档")
         }
     }
 }

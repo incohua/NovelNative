@@ -177,22 +177,27 @@ final class ReferenceAndCanvasModel {
     }
 
     /// 解析并按需调用 `/ai/encode-vibe` 补齐本次生图所需的 Vibe 编码向量，同时维护 LRU 内存缓存与配方预编码回填。
+    /// 支持传入排队快照的 `manualVibeItemsOverride` / `hasEnabledPreciseReferencesOverride`，避免排队任务被实时草稿污染。
     func resolveVibeReferencesIfNeeded(
         service: any ImageService,
         baseParams: ImageGenerationParams,
         recipeAttachments: [StylePresetVibeAttachment],
+        manualVibeItemsOverride: [VibeSourceItem]? = nil,
+        hasEnabledPreciseReferencesOverride: Bool? = nil,
         onPersistRecipePreencoding: (UUID, String, [String], [String]) -> Void
     ) async throws(APIError) -> [VibeReference] {
+        let effectiveHasPreciseRefs = hasEnabledPreciseReferencesOverride ?? referenceDraft.hasEnabledPreciseReferences
         let hasEnabledDirectorRefs =
-            baseParams.directorReferences.contains(where: \.isEnabled) || referenceDraft.hasEnabledPreciseReferences
+            baseParams.directorReferences.contains(where: \.isEnabled) || effectiveHasPreciseRefs
         if hasEnabledDirectorRefs {
             return []
         }
-        if !referenceDraft.vibeItems.isEmpty {
+        let effectiveManualVibes = manualVibeItemsOverride ?? referenceDraft.vibeItems
+        if !effectiveManualVibes.isEmpty {
             guard !baseParams.model.isV5Family else {
                 return []
             }
-            let manualItems = Array(referenceDraft.vibeItems.prefix(VibeReference.maxCount))
+            let manualItems = Array(effectiveManualVibes.prefix(VibeReference.maxCount))
             let keys = await Self.buildManualVibeCacheKeys(items: manualItems, model: baseParams.model)
             var resolved: [VibeReference] = []
             resolved.reserveCapacity(manualItems.count)

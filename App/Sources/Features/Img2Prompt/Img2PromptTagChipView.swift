@@ -86,23 +86,9 @@ struct Img2PromptTagChipView: View {
             }
             .contentShape(.rect(cornerRadius: 10))
         }
-        .buttonStyle(Img2PromptChipButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle(pressedScale: 0.96, pressedOpacity: 0.85, duration: 0.16))
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    }
-}
-
-private struct Img2PromptChipButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.96 : 1.0))
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
     }
 }
 

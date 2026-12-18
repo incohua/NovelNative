@@ -27,17 +27,14 @@ struct GalleryThumbnailView: View, Equatable {
             )
         ) { state in
             if let uiImage = state.imageContainer?.image {
-                let hasAlpha = ImageTransparencyDetector.hasMeaningfulTransparency(
-                    in: uiImage,
-                    cacheKey: "gallery-thumb-\(fileName)"
-                )
                 Image(uiImage: uiImage)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .background {
-                        if hasAlpha {
-                            TransparencyCheckerboardView()
-                        }
+                        AsyncTransparencyCheckerboardBackdrop(
+                            image: uiImage,
+                            cacheKey: "gallery-thumb-\(fileName)"
+                        )
                     }
             } else if let image = state.image {
                 image

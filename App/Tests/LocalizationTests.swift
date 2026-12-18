@@ -34,11 +34,14 @@ struct LocalizationTests {
             ("自动归一化强度", "Normalize Reference Strength"),
             ("AI 指令", "AI Prompts"),
             ("多角色…", "Multi-Character…"),
+            ("平台默认增强", "Platform Defaults"),
+            ("编辑参数预设", "Edit Parameter Preset"),
             // 图库页
             ("图库", "Gallery"),
             ("全部", "All"),
             ("收藏", "Favorites"),
             ("生成信息", "Generation Info"),
+            ("画风配方", "Style Recipe"),
             ("同款生成", "Reuse Parameters"),
             ("删除这张作品？", "Delete This Artwork?"),
             // 配方页

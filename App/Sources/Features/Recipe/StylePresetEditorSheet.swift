@@ -20,8 +20,8 @@ struct StylePresetEditorSheet: View {
     @State private var vibePickerItems: [PhotosPickerItem] = []
     @State private var img2PromptPickerItem: PhotosPickerItem?
     @FocusState private var isNameFocused: Bool
-    @FocusState private var positiveFocus: PromptEditorField?
-    @FocusState private var negativeFocus: PromptEditorField?
+    @State private var positiveFocus: PromptEditorField?
+    @State private var negativeFocus: PromptEditorField?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
@@ -407,7 +407,7 @@ struct StylePresetEditorSheet: View {
             } header: {
                 Text("点选要保留的标签（已选 \(model.draft.selectedSourceTags.count.formatted())）")
                     .monospacedDigit()
-                    .contentTransition(.numericText())
+                    .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
             }
         }
     }
@@ -428,7 +428,7 @@ struct StylePresetEditorSheet: View {
                 mode: $model.positiveEditorMode,
                 tagDraft: $model.positiveTagDraft,
                 focus: $positiveFocus,
-                placeholder: String(localized: "画师串 / 画风提示词（可选）"),
+                placeholder: String(localized: "画师串 / 画风提示词"),
                 weightStyle: .numeric(allowsNegative: true),
                 tagCatalog: tagCatalog,
                 showsInlineModeToggle: true,
@@ -438,6 +438,7 @@ struct StylePresetEditorSheet: View {
                 embeddedLineLimit: 3...8,
                 isMagicRunning: model.magicState.isRunning(for: .positive),
                 canUndoMagic: model.magicState.canUndo(for: .positive),
+                magicPreviousText: model.magicState.previousText(for: .positive),
                 magicSuccessCount: model.positiveMagicSuccessCount,
                 magicErrorCount: model.positiveMagicErrorCount,
                 customPromptPresets: effectiveCustomPromptPresets,
@@ -451,7 +452,7 @@ struct StylePresetEditorSheet: View {
                     model.commitPositiveTagDraft()
                     scheduleSuggestions()
                 },
-                onAdjustTrailingWeight: { model.adjustTrailingWeight(for: .positive, strengthen: $0) },
+                onAdjustWeight: { model.adjustWeight(for: .positive, strengthen: $0, selection: $1) },
                 onUpdateTag: { model.updateTag(for: .positive, at: $0, newText: $1) },
                 onAdjustTagWeight: { model.adjustTagWeight(for: .positive, at: $0, step: $1) },
                 onResetTagWeight: { model.resetTagWeight(for: .positive, at: $0) },
@@ -475,13 +476,13 @@ struct StylePresetEditorSheet: View {
         let manageAIPromptsHandler: (() -> Void)? =
             onOpenAIPromptSettings != nil ? { openAIPromptSettings() } : nil
 
-        return Section("配套负向词（可选）") {
+        return Section("配套负向词") {
             SharedPromptEditorView(
                 text: $model.draft.negativePrompt,
                 mode: $model.negativeEditorMode,
                 tagDraft: $model.negativeTagDraft,
                 focus: $negativeFocus,
-                placeholder: String(localized: "可选负向提示词"),
+                placeholder: String(localized: "负向提示词"),
                 weightStyle: .numeric(allowsNegative: true),
                 tagCatalog: tagCatalog,
                 showsInlineModeToggle: true,
@@ -491,6 +492,7 @@ struct StylePresetEditorSheet: View {
                 embeddedLineLimit: 2...6,
                 isMagicRunning: model.magicState.isRunning(for: .negative),
                 canUndoMagic: model.magicState.canUndo(for: .negative),
+                magicPreviousText: model.magicState.previousText(for: .negative),
                 magicSuccessCount: model.negativeMagicSuccessCount,
                 magicErrorCount: model.negativeMagicErrorCount,
                 customPromptPresets: effectiveCustomPromptPresets,
@@ -503,7 +505,7 @@ struct StylePresetEditorSheet: View {
                     model.commitNegativeTagDraft()
                     scheduleSuggestions()
                 },
-                onAdjustTrailingWeight: { model.adjustTrailingWeight(for: .negative, strengthen: $0) },
+                onAdjustWeight: { model.adjustWeight(for: .negative, strengthen: $0, selection: $1) },
                 onUpdateTag: { model.updateTag(for: .negative, at: $0, newText: $1) },
                 onAdjustTagWeight: { model.adjustTagWeight(for: .negative, at: $0, step: $1) },
                 onResetTagWeight: { model.resetTagWeight(for: .negative, at: $0) },
@@ -535,7 +537,7 @@ struct StylePresetEditorSheet: View {
                 .foregroundStyle(Color(.secondaryLabel))
                 .frame(width: 32, height: 32)
                 .background(Color(.tertiarySystemFill), in: .capsule)
-                .contentShape(.capsule)
+                .contentShape(.capsule.inset(by: -6))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("收起键盘")
@@ -571,7 +573,7 @@ struct StylePresetEditorSheet: View {
                 }
             } header: {
                 if model.draft.vibeItems.isEmpty {
-                    Text("风格参考图（可选）")
+                    Text("风格参考图")
                 }
             }
         }
@@ -594,10 +596,18 @@ struct StylePresetEditorSheet: View {
                 }
 
                 FormSliderRow(
-                    title: "参考强度", value: $model.draft.vibeItems[itemIndex].strength, range: 0...1, step: 0.05)
+                    title: "参考强度",
+                    value: vibeItemBinding(id: itemID, keyPath: \.strength, default: item.strength),
+                    range: 0...1,
+                    step: 0.05
+                )
                 FormSliderRow(
                     title: "信息提取",
-                    value: $model.draft.vibeItems[itemIndex].informationExtracted,
+                    value: vibeItemBinding(
+                        id: itemID,
+                        keyPath: \.informationExtracted,
+                        default: item.informationExtracted
+                    ),
                     range: 0...1,
                     step: 0.05,
                     isDisabled: item.isEncodingOnly
@@ -608,6 +618,20 @@ struct StylePresetEditorSheet: View {
                 }
             }
         }
+    }
+
+    private func vibeItemBinding<Value>(
+        id: UUID,
+        keyPath: WritableKeyPath<RecipeVibeDraftItem, Value>,
+        default fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { model.draft.vibeItems.first(where: { $0.id == id })?[keyPath: keyPath] ?? fallback },
+            set: { newValue in
+                guard let liveIndex = model.draft.vibeItems.firstIndex(where: { $0.id == id }) else { return }
+                model.draft.vibeItems[liveIndex][keyPath: keyPath] = newValue
+            }
+        )
     }
 
     @ViewBuilder
@@ -642,23 +666,30 @@ struct StylePresetEditorSheet: View {
             HStack(spacing: 4) {
                 Text(tag)
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(isSelected ? .white : .primary)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                     .lineLimit(1)
                 if let translation, !translation.isEmpty {
                     Text(translation)
                         .font(.caption2)
-                        .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                        .foregroundStyle(isSelected ? Color.accentColor.opacity(0.8) : Color.secondary)
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .background(
-                isSelected ? Color.accentColor : Color(.tertiarySystemFill),
+                isSelected ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemFill),
                 in: .capsule
             )
+            .overlay {
+                if isSelected {
+                    Capsule()
+                        .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1)
+                }
+            }
+            .contentShape(.capsule)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppPressButtonStyle.chip)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

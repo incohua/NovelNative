@@ -12,15 +12,23 @@ struct GalleryMetadataSheet: View {
     let record: GalleryRecord
     let snapshot: GalleryGenerationSnapshot
     var presentationMode: PanelPresentationMode = .sheet
+    var recipeAttribution: GalleryRecipeFilter? = nil
     let onApplySameStyle: (GalleryRecord) -> Void
+    var onReplicateStyle: ((GalleryRecord, Bool) -> Void)? = nil
+    var onFilterByRecipe: ((GalleryRecipeFilter) -> Void)? = nil
     var onEditTags: (() -> Void)? = nil
     var onRemoveTag: ((String) -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
     @State private var copiedTarget: CopyTarget?
     @State private var copyFeedbackCount = 0
+    @State private var includeArtistTagsOnStyleCopy = false
     @State private var selectedDetent: PresentationDetent = .medium
     @Environment(\.dismiss) private var dismiss
+
+    private var hasArtistTags: Bool {
+        !PromptTagHelper.extractArtistTags(from: snapshot.prompt).isEmpty
+    }
 
     private var samplerAndScheduleText: String {
         let sampler = NovelParameterLabels.samplerTitle(snapshot.sampler)
@@ -84,6 +92,54 @@ struct GalleryMetadataSheet: View {
 
     private var metadataList: some View {
         List {
+            if let recipeAttribution {
+                Section {
+                    if let onFilterByRecipe {
+                        Button {
+                            triggerFilterByRecipe(recipeAttribution, action: onFilterByRecipe)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Label("画风配方", systemImage: AppSymbols.stylePreset)
+                                    .foregroundStyle(Color.primary)
+                                Spacer(minLength: 8)
+                                Text(recipeAttribution.name)
+                                    .foregroundStyle(Color(.secondaryLabel))
+                                    .lineLimit(1)
+                                Image(systemName: AppSymbols.forward)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Color(.tertiaryLabel))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(AccessibilityID.Gallery.metadataRecipeButton)
+                    } else {
+                        LabeledContent {
+                            Text(recipeAttribution.name)
+                                .lineLimit(1)
+                        } label: {
+                            Label("画风配方", systemImage: AppSymbols.stylePreset)
+                        }
+                    }
+                }
+            }
+
+            if let onReplicateStyle {
+                Section {
+                    if hasArtistTags {
+                        Toggle("复刻画风时附带画师词", isOn: $includeArtistTagsOnStyleCopy)
+                    }
+
+                    Button("参考图复刻画风", systemImage: AppSymbols.stylePreset) {
+                        let keepArtistTags = includeArtistTagsOnStyleCopy
+                        if presentationMode == .sheet {
+                            dismiss()
+                        }
+                        onReplicateStyle(record, keepArtistTags)
+                    }
+                }
+            }
+
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -176,6 +232,8 @@ struct GalleryMetadataSheet: View {
                             } label: {
                                 Image(systemName: copiedTarget == .seed ? AppSymbols.copied : AppSymbols.copy)
                                     .font(.caption)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle().inset(by: -8))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("复制种子")
@@ -204,6 +262,16 @@ struct GalleryMetadataSheet: View {
         action()
     }
 
+    private func triggerFilterByRecipe(
+        _ recipe: GalleryRecipeFilter,
+        action: (GalleryRecipeFilter) -> Void
+    ) {
+        if presentationMode == .sheet {
+            dismiss()
+        }
+        action(recipe)
+    }
+
     private func tagChip(_ tag: String) -> some View {
         HStack(spacing: 4) {
             if let onEditTags {
@@ -228,6 +296,8 @@ struct GalleryMetadataSheet: View {
                     Image(systemName: AppSymbols.clearCircle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(.circle.inset(by: -10))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("移除标签 \(tag)")

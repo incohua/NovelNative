@@ -136,6 +136,45 @@ struct AcknowledgementItem: Identifiable, Hashable, Sendable {
                     localized: "在线标签与相关标签补全调用 Danbooru 公开只读接口（danbooru.donmai.us），遵循其公开接口使用规范。"
                 )
             ),
+            AcknowledgementItem(
+                id: "phhofm-upscalers",
+                name: "Phhofm SPAN & RealPLKSR Models",
+                category: .tagDataSource,
+                licenseName: "CC-BY-4.0",
+                summary: String(
+                    localized: "提供 2x-HFA2k-SPAN、4x-NomosUni-SPAN 与 4x-NomosWebPhoto-RealPLKSR 按需离线超分权重。"
+                ),
+                url: URL(string: "https://github.com/Phhofm/models")!,
+                licenseText: String(
+                    localized:
+                        "权重由 Philip Hofmann (Phhofm) 训练并按 Creative Commons Attribution 4.0 International (CC-BY-4.0) 协议发布，NovelNative 将其转换为 Core ML 包供离线本地超分按需下载。"
+                )
+            ),
+            AcknowledgementItem(
+                id: "kim2091-upscalers",
+                name: "Kim2091 AnimeSharpV4 & UltraSharpV2 Lite",
+                category: .tagDataSource,
+                licenseName: "CC-BY-NC-SA-4.0",
+                summary: String(
+                    localized: "提供 2x-AnimeSharpV4-Fast (RCAN) 与 4x-UltraSharpV2-Lite (RealPLKSR) 按需离线精细超分权重。"),
+                url: URL(string: "https://github.com/Kim2091/Kim2091-Models")!,
+                licenseText: String(
+                    localized:
+                        "权重由 Kim2091 训练并按 Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC-BY-NC-SA-4.0) 协议发布，仅作为非商用独立模型包供用户按需下载。"
+                )
+            ),
+            AcknowledgementItem(
+                id: "fbcnn-denoiser",
+                name: "FBCNN",
+                category: .tagDataSource,
+                licenseName: "Apache-2.0",
+                summary: String(localized: "提供可调节强度的 1x-FBCNN 去噪与去压缩伪影前置模型权重。"),
+                url: URL(string: "https://github.com/jiaxi-jiang/FBCNN")!,
+                licenseText: apache2LicenseText(
+                    project: "FBCNN (Jiaxi Jiang, Kai Zhang, Radu Timofte)",
+                    copyright: "Copyright (c) 2021 Jiaxi Jiang et al."
+                )
+            ),
         ]
     }
 

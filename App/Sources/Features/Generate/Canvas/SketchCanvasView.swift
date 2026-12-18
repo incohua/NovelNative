@@ -32,10 +32,17 @@ struct SketchCanvasView: View {
     @State private var canRedo = false
     @State private var margins = OutpaintMargins.zero
     @State private var isExporting = false
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportErrorMessage: String?
+    @State private var toolPickerBottomInset: CGFloat = 0
     @State private var clearFeedbackCount = 0
     @State private var marginStepFeedbackCount = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
+
+    private var motionAnimation: Animation {
+        AppMotion.snappy(reduceMotion: reduceMotion)
+    }
 
     init(
         model: GenerateModel,
@@ -92,13 +99,18 @@ struct SketchCanvasView: View {
                 Color.black
                     .ignoresSafeArea()
 
-                switch mode {
-                case .sketch:
-                    sketchStage
-                case .outpaint:
+                // 常驻涂鸦画布视图身份，切往「扩图」再切回时 100% 保留笔迹与撤销栈
+                sketchStage
+                    .opacity(mode == .sketch ? 1 : 0)
+                    .allowsHitTesting(mode == .sketch)
+                    .accessibilityHidden(mode != .sketch)
+
+                if mode == .outpaint {
                     outpaintStage
+                        .transition(.opacity)
                 }
             }
+            .animation(motionAnimation, value: mode)
             .navigationTitle(hasSourceImage ? "" : "涂鸦画布")
             .toolbar {
                 toolbarContent
@@ -106,13 +118,36 @@ struct SketchCanvasView: View {
             .safeAreaInset(edge: .bottom) {
                 if mode == .outpaint {
                     outpaintControlsPanel
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+            }
+        }
+        .alert(
+            "导出失败",
+            isPresented: Binding(
+                get: { exportErrorMessage != nil },
+                set: { isPresented in
+                    if !isPresented { exportErrorMessage = nil }
+                }
+            )
+        ) {
+            Button("好", role: .cancel) {
+                exportErrorMessage = nil
+            }
+        } message: {
+            if let exportErrorMessage {
+                Text(exportErrorMessage)
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: clearFeedbackCount)
         .sensoryFeedback(.selection, trigger: marginStepFeedbackCount)
+        .onChange(of: mode) { _, newMode in
+            canvasCoordinator.setToolPickerVisible(newMode == .sketch)
+        }
         .onDisappear {
-            canvasCoordinator.setToolPickerVisible(false)
+            exportTask?.cancel()
+            exportTask = nil
+            canvasCoordinator.detach()
         }
     }
 
@@ -120,15 +155,19 @@ struct SketchCanvasView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button("关闭", systemImage: AppSymbols.close) {
+                guard !isExporting else { return }
+                exportTask?.cancel()
+                exportTask = nil
                 canvasCoordinator.setToolPickerVisible(false)
                 dismiss()
             }
+            .disabled(isExporting)
             .accessibilityIdentifier(AccessibilityID.Sketch.closeButton)
         }
 
         ToolbarItem(placement: .principal) {
             if hasSourceImage {
-                Picker("模式", selection: $mode) {
+                Picker("模式", selection: $mode.animation(motionAnimation)) {
                     Text("涂鸦").tag(SketchCanvasMode.sketch)
                     Text("扩图").tag(SketchCanvasMode.outpaint)
                 }
@@ -150,14 +189,23 @@ struct SketchCanvasView: View {
                         clearFeedbackCount += 1
                     }
                     .disabled(!hasDrawingStrokes)
+
+                    Divider()
+
+                    Button("重置缩放", systemImage: AppSymbols.resetDefault) {
+                        canvasCoordinator.resetZoom()
+                    }
                 } else {
                     Button("重置边距", systemImage: AppSymbols.resetDefault) {
-                        margins = .zero
+                        withAnimation(motionAnimation) {
+                            margins = .zero
+                        }
                     }
                     .disabled(!margins.hasExpansion)
                 }
             }
             .labelStyle(.iconOnly)
+            .menuOrder(.fixed)
             .accessibilityIdentifier(AccessibilityID.Sketch.moreMenu)
         }
 
@@ -207,31 +255,25 @@ struct SketchCanvasView: View {
             .padding(.horizontal, 16)
             .padding(.top, 6)
 
-            ZStack {
-                if let sourceImageData {
-                    DataImageView(
-                        data: sourceImageData,
-                        contentMode: .fit,
-                        maxPixelSize: GalleryImagePipeline.defaultFullImageMaxPixelSize
-                    )
-                } else {
-                    FullScreenCanvasChrome.blankSketchPaperColor
-                }
-
-                PencilKitCanvasRepresentable(
-                    controller: canvasCoordinator,
-                    isToolPickerVisible: mode == .sketch,
-                    onDrawingStateChanged: { hasStrokes, undoable, redoable in
-                        hasDrawingStrokes = hasStrokes
-                        canUndo = undoable
-                        canRedo = redoable
+            SketchPencilKitRepresentable(
+                controller: canvasCoordinator,
+                sourceImageData: sourceImageData,
+                aspectRatio: aspect,
+                isToolPickerVisible: mode == .sketch,
+                onDrawingStateChanged: { hasStrokes, undoable, redoable in
+                    hasDrawingStrokes = hasStrokes
+                    canUndo = undoable
+                    canRedo = redoable
+                },
+                onToolPickerBottomInsetChanged: { inset in
+                    withAnimation(motionAnimation) {
+                        toolPickerBottomInset = inset
                     }
-                )
-            }
+                }
+            )
             .aspectRatio(aspect, contentMode: .fit)
-            .fullScreenCanvasFrame()
             .padding(.horizontal, 12)
-            .padding(.bottom, 108)
+            .padding(.bottom, max(16, toolPickerBottomInset + 8))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -282,6 +324,7 @@ struct SketchCanvasView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
+            .animation(motionAnimation, value: margins)
         }
         .onAppear {
             canvasCoordinator.setToolPickerVisible(false)
@@ -292,26 +335,34 @@ struct SketchCanvasView: View {
         FullScreenCanvasChrome.ToolPod {
             HStack(spacing: 8) {
                 quickExpandButton("四周 +128") {
-                    margins = OutpaintMargins(top: 128, bottom: 128, left: 128, right: 128)
+                    withAnimation(motionAnimation) {
+                        margins = OutpaintMargins(top: 128, bottom: 128, left: 128, right: 128)
+                    }
                 }
                 quickExpandButton("横向 +256") {
-                    margins = OutpaintMargins(top: 0, bottom: 0, left: 128, right: 128)
+                    withAnimation(motionAnimation) {
+                        margins = OutpaintMargins(top: 0, bottom: 0, left: 128, right: 128)
+                    }
                 }
                 quickExpandButton("纵向 +256") {
-                    margins = OutpaintMargins(top: 128, bottom: 128, left: 0, right: 0)
+                    withAnimation(motionAnimation) {
+                        margins = OutpaintMargins(top: 128, bottom: 128, left: 0, right: 0)
+                    }
                 }
                 if margins.hasExpansion {
                     quickExpandButton("重置") {
-                        margins = .zero
+                        withAnimation(motionAnimation) {
+                            margins = .zero
+                        }
                     }
                 }
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                marginStepper(title: "上", value: $margins.top)
-                marginStepper(title: "下", value: $margins.bottom)
-                marginStepper(title: "左", value: $margins.left)
-                marginStepper(title: "右", value: $margins.right)
+                marginStepper(title: "上", directionName: "上方", value: $margins.top)
+                marginStepper(title: "下", directionName: "下方", value: $margins.bottom)
+                marginStepper(title: "左", directionName: "左侧", value: $margins.left)
+                marginStepper(title: "右", directionName: "右侧", value: $margins.right)
             }
         }
     }
@@ -324,7 +375,7 @@ struct SketchCanvasView: View {
             .controlSize(.small)
     }
 
-    private func marginStepper(title: LocalizedStringKey, value: Binding<Int>) -> some View {
+    private func marginStepper(title: LocalizedStringKey, directionName: String, value: Binding<Int>) -> some View {
         let step = OutpaintCanvasProcessor.gridAlignment
         let canDecrement = value.wrappedValue >= step
         let canIncrement = value.wrappedValue + step <= 1_024
@@ -337,7 +388,9 @@ struct SketchCanvasView: View {
             Spacer(minLength: 4)
 
             Button {
-                value.wrappedValue = max(0, value.wrappedValue - step)
+                withAnimation(motionAnimation) {
+                    value.wrappedValue = max(0, value.wrappedValue - step)
+                }
                 marginStepFeedbackCount += 1
             } label: {
                 Image(systemName: AppSymbols.subtract)
@@ -345,11 +398,11 @@ struct SketchCanvasView: View {
                     .foregroundStyle(canDecrement ? Color.white : Color.white.opacity(0.32))
                     .frame(width: 28, height: 28)
                     .background(.white.opacity(0.12), in: .circle)
-                    .contentShape(Circle().inset(by: -6))
+                    .contentShape(Circle().inset(by: -8))
             }
             .buttonStyle(.plain)
             .disabled(!canDecrement)
-            .accessibilityLabel("减少外扩")
+            .accessibilityLabel("减少\(directionName)外扩")
 
             Text("+\(value.wrappedValue)")
                 .font(.footnote.monospacedDigit().weight(.medium))
@@ -358,7 +411,9 @@ struct SketchCanvasView: View {
                 .frame(minWidth: 38, alignment: .center)
 
             Button {
-                value.wrappedValue = min(1_024, value.wrappedValue + step)
+                withAnimation(motionAnimation) {
+                    value.wrappedValue = min(1_024, value.wrappedValue + step)
+                }
                 marginStepFeedbackCount += 1
             } label: {
                 Image(systemName: AppSymbols.add)
@@ -366,11 +421,11 @@ struct SketchCanvasView: View {
                     .foregroundStyle(canIncrement ? Color.white : Color.white.opacity(0.32))
                     .frame(width: 28, height: 28)
                     .background(.white.opacity(0.12), in: .circle)
-                    .contentShape(Circle().inset(by: -6))
+                    .contentShape(Circle().inset(by: -8))
             }
             .buttonStyle(.plain)
             .disabled(!canIncrement)
-            .accessibilityLabel("增加外扩")
+            .accessibilityLabel("增加\(directionName)外扩")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -396,56 +451,67 @@ struct SketchCanvasView: View {
     }
 
     private func exportSketch(asInpaintMask: Bool) {
+        guard !isExporting else { return }
         isExporting = true
         let target = targetSketchSize
         let bgData = sourceImageData
-        let drawingCGImage = canvasCoordinator.snapshotDrawingCGImage(
-            targetWidth: target.width,
-            targetHeight: target.height
-        )
+        let snapshot = canvasCoordinator.snapshotDrawingDataForExport()
 
-        Task {
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isExporting = false
+                exportTask = nil
+            }
             let result = await Self.renderSketchExport(
                 targetWidth: target.width,
                 targetHeight: target.height,
                 backgroundImageData: bgData,
-                drawingImage: drawingCGImage,
+                drawingData: snapshot?.drawingData,
+                drawingBounds: snapshot?.canvasBounds ?? .zero,
                 asInpaintMask: asInpaintMask
             )
-
-            isExporting = false
-            canvasCoordinator.setToolPickerVisible(false)
-            if let result {
-                model.applySketchCanvasResult(
-                    imageData: result.image,
-                    maskData: result.mask,
-                    dimensions: target
-                )
+            guard !Task.isCancelled else { return }
+            guard let result else {
+                exportErrorMessage = String(localized: "涂鸦画布渲染失败，请稍后重试")
+                return
             }
+            canvasCoordinator.setToolPickerVisible(false)
+            model.applySketchCanvasResult(
+                imageData: result.image,
+                maskData: result.mask,
+                dimensions: target
+            )
             dismiss()
         }
     }
 
     private func exportOutpaint() {
-        guard let sourceImageData, margins.hasExpansion else { return }
+        guard !isExporting, let sourceImageData, margins.hasExpansion else { return }
         isExporting = true
         let activeMargins = margins
 
-        Task {
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isExporting = false
+                exportTask = nil
+            }
             let result = await Self.renderOutpaintExport(
                 sourceImageData: sourceImageData,
                 margins: activeMargins
             )
-
-            isExporting = false
-            canvasCoordinator.setToolPickerVisible(false)
-            if let result {
-                model.applySketchCanvasResult(
-                    imageData: result.expandedImageData,
-                    maskData: result.maskImageData,
-                    dimensions: (result.width, result.height)
-                )
+            guard !Task.isCancelled else { return }
+            guard let result else {
+                exportErrorMessage = String(localized: "画布外扩渲染失败，请稍后重试")
+                return
             }
+            canvasCoordinator.setToolPickerVisible(false)
+            model.applySketchCanvasResult(
+                imageData: result.expandedImageData,
+                maskData: result.maskImageData,
+                dimensions: (result.width, result.height)
+            )
             dismiss()
         }
     }
@@ -455,9 +521,25 @@ struct SketchCanvasView: View {
         targetWidth: Int,
         targetHeight: Int,
         backgroundImageData: Data?,
-        drawingImage: CGImage?,
+        drawingData: Data?,
+        drawingBounds: CGRect,
         asInpaintMask: Bool
     ) async -> (image: Data, mask: Data?)? {
+        let drawingImage: CGImage? = {
+            guard let drawingData,
+                drawingBounds.width > 1,
+                drawingBounds.height > 1,
+                let drawing = try? PKDrawing(data: drawingData),
+                !drawing.strokes.isEmpty
+            else {
+                return nil
+            }
+            let scaleX = CGFloat(targetWidth) / drawingBounds.width
+            let scaleY = CGFloat(targetHeight) / drawingBounds.height
+            let renderScale = min(max(max(scaleX, scaleY), 1.0), 4.0)
+            return drawing.image(from: drawingBounds, scale: renderScale).cgImage
+        }()
+
         guard
             let composite = OutpaintCanvasProcessor.renderSketchComposite(
                 targetWidth: targetWidth,
@@ -487,128 +569,6 @@ struct SketchCanvasView: View {
         margins: OutpaintMargins
     ) async -> OutpaintCanvasResult? {
         OutpaintCanvasProcessor.expandCanvas(sourceImageData: sourceImageData, margins: margins)
-    }
-}
-
-// MARK: - PencilKit 桥接控制器
-
-@MainActor
-private final class PencilKitCanvasController {
-    weak var canvasView: PKCanvasView?
-    let toolPicker = PKToolPicker()
-    private weak var observedCanvasView: PKCanvasView?
-    private var lastAppliedVisibility: Bool?
-
-    var hasStrokes: Bool {
-        !(canvasView?.drawing.strokes.isEmpty ?? true)
-    }
-
-    var canUndo: Bool {
-        canvasView?.undoManager?.canUndo ?? false
-    }
-
-    var canRedo: Bool {
-        canvasView?.undoManager?.canRedo ?? false
-    }
-
-    func undo() {
-        canvasView?.undoManager?.undo()
-    }
-
-    func redo() {
-        canvasView?.undoManager?.redo()
-    }
-
-    func clear() {
-        canvasView?.drawing = PKDrawing()
-    }
-
-    func setToolPickerVisible(_ visible: Bool) {
-        guard let canvasView else { return }
-        if visible {
-            if observedCanvasView !== canvasView {
-                toolPicker.addObserver(canvasView)
-                observedCanvasView = canvasView
-            }
-            let needsFirstResponder = canvasView.window != nil && !canvasView.isFirstResponder
-            if lastAppliedVisibility != true || needsFirstResponder {
-                toolPicker.setVisible(true, forFirstResponder: canvasView)
-                if needsFirstResponder {
-                    canvasView.becomeFirstResponder()
-                }
-                lastAppliedVisibility = canvasView.window != nil ? true : nil
-            }
-        } else {
-            if lastAppliedVisibility != false || canvasView.isFirstResponder {
-                toolPicker.setVisible(false, forFirstResponder: canvasView)
-                if canvasView.isFirstResponder {
-                    canvasView.resignFirstResponder()
-                }
-                lastAppliedVisibility = false
-            }
-        }
-    }
-
-    func snapshotDrawingCGImage(targetWidth: Int, targetHeight: Int) -> CGImage? {
-        guard let canvasView else { return nil }
-        let bounds = canvasView.bounds
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let scaleX = CGFloat(targetWidth) / bounds.width
-        let scaleY = CGFloat(targetHeight) / bounds.height
-        let renderScale = min(max(max(scaleX, scaleY), 1.0), 4.0)
-        return canvasView.drawing.image(from: bounds, scale: renderScale).cgImage
-    }
-}
-
-private struct PencilKitCanvasRepresentable: UIViewRepresentable {
-    let controller: PencilKitCanvasController
-    let isToolPickerVisible: Bool
-    let onDrawingStateChanged: (Bool, Bool, Bool) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onDrawingStateChanged: onDrawingStateChanged)
-    }
-
-    func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
-        canvas.drawingPolicy = .anyInput
-        canvas.backgroundColor = .clear
-        canvas.isOpaque = false
-        canvas.delegate = context.coordinator
-        controller.canvasView = canvas
-        let showInitially = isToolPickerVisible
-        Task { @MainActor in
-            if showInitially {
-                controller.setToolPickerVisible(true)
-            }
-        }
-        return canvas
-    }
-
-    func updateUIView(_ uiView: PKCanvasView, context: Context) {
-        context.coordinator.onDrawingStateChanged = onDrawingStateChanged
-        controller.canvasView = uiView
-        controller.setToolPickerVisible(isToolPickerVisible)
-    }
-
-    static func dismantleUIView(_ uiView: PKCanvasView, coordinator: Coordinator) {
-        uiView.delegate = nil
-    }
-
-    final class Coordinator: NSObject, PKCanvasViewDelegate {
-        var onDrawingStateChanged: (Bool, Bool, Bool) -> Void
-
-        init(onDrawingStateChanged: @escaping (Bool, Bool, Bool) -> Void) {
-            self.onDrawingStateChanged = onDrawingStateChanged
-        }
-
-        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            onDrawingStateChanged(
-                !canvasView.drawing.strokes.isEmpty,
-                canvasView.undoManager?.canUndo ?? false,
-                canvasView.undoManager?.canRedo ?? false
-            )
-        }
     }
 }
 

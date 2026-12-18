@@ -282,4 +282,37 @@ struct APIClientImageGenerationTests {
         #expect(images[1].index == 1)
         #expect(http.allRequests.count == 3)
     }
+
+    @Test("OpenAIImagesService 复用 composeEffectivePositivePrompt，正确拼接 V5 Text 与透明背景并剥离禁用词")
+    func openAIImagesServiceComposesEffectiveV5Prompt() async throws {
+        let pngJSON = #"{"data":[{"b64_json":"\#(Self.samplePNGBase64)"}]}"#
+        let http = GenerationStubHTTPClient { _ in
+            (Data(pngJSON.utf8), 200)
+        }
+        let server = ServerProfile(
+            name: "Compat",
+            baseURL: try #require(URL(string: "https://relay.example.com")),
+            kind: .custom,
+            apiStyle: .openAIImages
+        )
+        let service = APIClient(server: server, token: "sk-test", http: http).makeImageService()
+
+        let params = ImageGenerationParams(
+            model: .v5Full,
+            prompt: #"1girl, /*disabled_tag*/, holding sign "HELLO""#,
+            negativePrompt: "lowres, /*ignored_neg*/",
+            qualityTagPreset: .standard,
+            transparentBackground: true,
+            autoTextRendering: true
+        )
+        let images = try await service.generateImages(params)
+        #expect(images.count == 1)
+
+        let body = try #require(http.allRequests.first?.httpBody)
+        let obj = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let sentPrompt = try #require(obj["prompt"] as? String)
+        #expect(!sentPrompt.contains("disabled_tag"))
+        #expect(sentPrompt.contains("transparent background"))
+        #expect(sentPrompt.contains("Text: HELLO"))
+    }
 }

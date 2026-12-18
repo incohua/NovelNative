@@ -58,6 +58,7 @@ struct SettingsView: View {
                         Label("添加服务器", systemImage: AppSymbols.add)
                     }
                 }
+                .accessibilityIdentifier(AccessibilityID.Settings.serverSection)
 
                 Section("生成偏好") {
                     Toggle(isOn: $model.streamingEnabled) {
@@ -72,6 +73,16 @@ struct SettingsView: View {
                     }
 
                     timeoutRow
+
+                    NavigationLink(value: SettingsDestination.localUpscaleModels) {
+                        LabeledContent {
+                            Text(model.localUpscaleModels.summary)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } label: {
+                            Label("本地放大模型", systemImage: AppSymbols.upscale)
+                        }
+                    }
                 }
 
                 Section("提示词与 AI") {
@@ -84,6 +95,7 @@ struct SettingsView: View {
                             Label("AI 模型", systemImage: AppSymbols.llmModel)
                         }
                     }
+                    .accessibilityIdentifier(AccessibilityID.Settings.llmSection)
 
                     NavigationLink(value: SettingsDestination.aiPromptSettings) {
                         LabeledContent {
@@ -104,6 +116,7 @@ struct SettingsView: View {
                             Label("翻译引擎", systemImage: AppSymbols.translate)
                         }
                     }
+                    .accessibilityIdentifier(AccessibilityID.Settings.translationSection)
 
                     NavigationLink(value: SettingsDestination.catalogSettings) {
                         LabeledContent {
@@ -135,14 +148,9 @@ struct SettingsView: View {
                                     AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.2),
                                     value: model.storageBytes
                                 )
-                            if model.storageBytes > 0 {
-                                Image(systemName: AppSymbols.forward)
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Color(.tertiaryLabel))
-                                    .transition(.opacity)
-                            }
                         }
                     }
+                    .disabled(model.storageBytes == 0)
 
                     NavigationLink(value: SettingsDestination.about) {
                         LabeledContent {
@@ -172,7 +180,7 @@ struct SettingsView: View {
             .appRootInlineLargeHeader()
             .navigationDestination(for: SettingsDestination.self) { destination in
                 destinationView(for: destination)
-                    .contentMargins(.horizontal, regularHorizontalMargin, for: .scrollContent)
+                    .settingsRegularContentWidth()
             }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -183,6 +191,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .environment(\.settingsRegularHorizontalMargin, regularHorizontalMargin)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in
@@ -231,6 +240,8 @@ struct SettingsView: View {
             TranslationSettingsView(model: model.translation)
         case .catalogSettings:
             CatalogSettingsView(model: model.catalogPacks)
+        case .localUpscaleModels:
+            LocalUpscaleModelsSettingsView(model: model.localUpscaleModels)
         case .about:
             AboutView(activeProfile: model.activeProfile)
         }
@@ -490,7 +501,7 @@ struct SettingsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
-                    .contentShape(.rect)
+                    .contentShape(Rectangle().inset(by: -6))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("编辑 \(displayName)")
@@ -538,6 +549,32 @@ struct SettingsView: View {
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
             model.clearGalleryStorage()
         }
+    }
+}
+
+private struct SettingsRegularHorizontalMarginKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    var settingsRegularHorizontalMargin: CGFloat? {
+        get { self[SettingsRegularHorizontalMarginKey.self] }
+        set { self[SettingsRegularHorizontalMarginKey.self] = newValue }
+    }
+}
+
+private struct SettingsRegularContentWidthModifier: ViewModifier {
+    @Environment(\.settingsRegularHorizontalMargin) private var margin
+
+    func body(content: Content) -> some View {
+        content.contentMargins(.horizontal, margin, for: .scrollContent)
+    }
+}
+
+extension View {
+    /// 设置链路子页在 iPad Regular 宽下统一收敛至 720pt 阅读宽度。
+    func settingsRegularContentWidth() -> some View {
+        modifier(SettingsRegularContentWidthModifier())
     }
 }
 

@@ -1,7 +1,6 @@
 import NovelCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// 可复用的提示词双语标签芯片流：点任意芯片弹出编辑浮层，支持行内修改文本、实时中文译文预览、权重步进、重置、临时禁用、删除与长按拖拽排序。
 struct PromptTagListView: View {
@@ -9,6 +8,8 @@ struct PromptTagListView: View {
     let placeholder: String
     let weightStyle: PromptWeightStyle
     let tagCatalog: any TagCatalogQuerying
+    var isEmbeddedInForm = false
+    var contentInsets: UIEdgeInsets = .zero
     let onUpdateTag: (Int, String) -> Void
     let onAdjustWeight: (Int, Int) -> Void
     let onResetWeight: (Int) -> Void
@@ -17,53 +18,64 @@ struct PromptTagListView: View {
     let onMoveTag: (Int, Int) -> Void
     var onPopoverPresentedChange: ((Bool) -> Void)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedTagID: IdentifiedPromptTag.ID?
-    @State private var draggedTagID: IdentifiedPromptTag.ID?
     @State private var translations: [String: String] = [:]
-    @State private var weightStepFeedbackCount = 0
-    @State private var resetFeedbackCount = 0
-    @State private var toggleDisabledFeedbackCount = 0
-    @State private var deleteFeedbackCount = 0
-    @State private var moveFeedbackCount = 0
-
-    private var chipAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.24)
-    }
-
-    private var chipTransition: AnyTransition {
-        reduceMotion
-            ? .opacity
-            : .scale(scale: 0.88).combined(with: .opacity)
-    }
 
     var body: some View {
         let tokens = PromptTagParser.parse(prompt)
         let identifiedTokens = Self.identify(tokens)
         let lookupKeys = tokens.map(\.text)
+        let renderItems = identifiedTokens.map { item -> PromptTagChipRenderItem in
+            let token = item.token
+            let badge = Self.badgeText(for: token.emphasis)
+            let normalizedKey = GRDBTagCatalogRepository.normalizeCanonicalTag(token.text)
+            let rawTranslation = translations[normalizedKey]
+            let translation = (rawTranslation?.isEmpty == false && rawTranslation != token.text) ? rawTranslation : nil
+            return PromptTagChipRenderItem(
+                identified: item,
+                translation: translation,
+                badge: badge,
+                accessibilityLabel: Self.accessibilityLabel(
+                    for: token.text,
+                    translation: translation,
+                    badge: badge,
+                    isDisabled: token.isDisabled
+                )
+            )
+        }
+
         Group {
-            if identifiedTokens.isEmpty {
+            if renderItems.isEmpty {
                 Text(placeholder)
                     .font(.body)
                     .foregroundStyle(Color(.placeholderText))
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: isEmbeddedInForm ? nil : .infinity, alignment: .topLeading)
+                    .padding(
+                        EdgeInsets(
+                            top: contentInsets.top,
+                            leading: contentInsets.left,
+                            bottom: contentInsets.bottom,
+                            trailing: contentInsets.right
+                        )
+                    )
                     .transition(.opacity)
             } else {
-                FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                    ForEach(identifiedTokens) { item in
-                        tagChip(item, in: tokens, items: identifiedTokens)
-                            .transition(chipTransition)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                PromptTagCollectionView(
+                    items: renderItems,
+                    weightStyle: weightStyle,
+                    tagCatalog: tagCatalog,
+                    isEmbeddedInForm: isEmbeddedInForm,
+                    contentInsets: contentInsets,
+                    onUpdateTag: onUpdateTag,
+                    onAdjustWeight: onAdjustWeight,
+                    onResetWeight: onResetWeight,
+                    onToggleDisabled: onToggleDisabled,
+                    onRemoveTag: onRemoveTag,
+                    onMoveTag: onMoveTag,
+                    onPopoverPresentedChange: onPopoverPresentedChange
+                )
+                .frame(maxWidth: .infinity, maxHeight: isEmbeddedInForm ? nil : .infinity, alignment: .topLeading)
             }
         }
-        .animation(chipAnimation, value: identifiedTokens)
-        .sensoryFeedback(.impact(weight: .light), trigger: weightStepFeedbackCount)
-        .sensoryFeedback(.selection, trigger: resetFeedbackCount)
-        .sensoryFeedback(.selection, trigger: toggleDisabledFeedbackCount)
-        .sensoryFeedback(.impact(weight: .light), trigger: deleteFeedbackCount)
-        .sensoryFeedback(.selection, trigger: moveFeedbackCount)
         .task(id: lookupKeys) {
             guard !lookupKeys.isEmpty else {
                 translations = [:]
@@ -73,174 +85,8 @@ struct PromptTagListView: View {
             guard !Task.isCancelled else { return }
             translations = lookedUp
         }
-        .onChange(of: identifiedTokens) { _, newItems in
-            if let selectedTagID, !newItems.contains(where: { $0.id == selectedTagID }) {
-                self.selectedTagID = nil
-            }
-            if let draggedTagID, !newItems.contains(where: { $0.id == draggedTagID }) {
-                self.draggedTagID = nil
-            }
-        }
-        .onChange(of: selectedTagID) { _, newValue in
-            onPopoverPresentedChange?(newValue != nil)
-        }
         .onDisappear {
-            if selectedTagID != nil {
-                selectedTagID = nil
-            }
-            if draggedTagID != nil {
-                draggedTagID = nil
-            }
             onPopoverPresentedChange?(false)
-        }
-    }
-
-    private func tagChip(
-        _ item: IdentifiedPromptTag,
-        in tokens: [PromptTagToken],
-        items: [IdentifiedPromptTag]
-    ) -> some View {
-        let token = item.token
-        let index = item.index
-        let isDisabled = token.isDisabled
-        let badge = Self.badgeText(for: token.emphasis)
-        let normalizedKey = GRDBTagCatalogRepository.normalizeCanonicalTag(token.text)
-        let rawTranslation = translations[normalizedKey]
-        let translation = (rawTranslation?.isEmpty == false && rawTranslation != token.text) ? rawTranslation : nil
-        return Button {
-            draggedTagID = nil
-            // 先收起软键盘，避免键盘挤压屏幕下半区把锚定浮层顶偏
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            withAnimation(chipAnimation) {
-                selectedTagID = item.id
-            }
-        } label: {
-            HStack(spacing: 5) {
-                if isDisabled {
-                    Image(systemName: AppSymbols.eyeSlash)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color(.tertiaryLabel))
-                }
-                Text(token.text)
-                    .font(.subheadline)
-                    .foregroundStyle(isDisabled ? Color(.secondaryLabel) : Color.primary)
-                    .strikethrough(isDisabled, color: Color(.tertiaryLabel))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                if let translation {
-                    Text(translation)
-                        .font(.caption)
-                        .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Color(.secondaryLabel))
-                        .strikethrough(isDisabled, color: Color(.tertiaryLabel))
-                        .lineLimit(1)
-                }
-                if let badge {
-                    Text(badge)
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .contentTransition(reduceMotion ? .opacity : .numericText())
-                        .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Self.tint(for: token.emphasis))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                isDisabled ? Color(.quaternarySystemFill) : Self.fill(for: token.emphasis),
-                in: .capsule
-            )
-            .overlay {
-                if isDisabled {
-                    Capsule()
-                        .strokeBorder(Color(.separator), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                }
-            }
-            .contentShape(.capsule)
-        }
-        .buttonStyle(PromptTagChipButtonStyle(reduceMotion: reduceMotion))
-        .opacity(draggedTagID == item.id ? 0.45 : 1)
-        .geometryGroup()
-        .contentShape(.dragPreview, .capsule)
-        .onDrag {
-            if selectedTagID != nil {
-                selectedTagID = nil
-            }
-            draggedTagID = item.id
-            return NSItemProvider(object: token.text as NSString)
-        }
-        .onDrop(
-            of: [.text],
-            delegate: PromptTagDropDelegate(
-                targetItem: item,
-                items: items,
-                draggedTagID: $draggedTagID,
-                onMove: { fromIndex, toIndex in
-                    moveFeedbackCount += 1
-                    withAnimation(chipAnimation) {
-                        onMoveTag(fromIndex, toIndex)
-                    }
-                }
-            )
-        )
-        .accessibilityLabel(
-            Self.accessibilityLabel(
-                for: token.text,
-                translation: translation,
-                badge: badge,
-                isDisabled: isDisabled
-            )
-        )
-        .popover(
-            isPresented: Binding(
-                get: { selectedTagID == item.id },
-                set: { isPresented in
-                    if !isPresented, selectedTagID == item.id {
-                        withAnimation(chipAnimation) {
-                            selectedTagID = nil
-                        }
-                    }
-                }
-            )
-        ) {
-            TagEditPopoverView(
-                token: token,
-                weightStyle: weightStyle,
-                tagCatalog: tagCatalog,
-                initialTranslation: translation,
-                onCommitText: { updatedText in
-                    withAnimation(chipAnimation) {
-                        if selectedTagID == item.id {
-                            selectedTagID = nil
-                        }
-                        onUpdateTag(index, updatedText)
-                    }
-                },
-                onAdjustWeight: { step in
-                    weightStepFeedbackCount += 1
-                    withAnimation(chipAnimation) {
-                        onAdjustWeight(index, step)
-                    }
-                },
-                onResetWeight: {
-                    resetFeedbackCount += 1
-                    withAnimation(chipAnimation) {
-                        onResetWeight(index)
-                    }
-                },
-                onToggleDisabled: {
-                    toggleDisabledFeedbackCount += 1
-                    withAnimation(chipAnimation) {
-                        onToggleDisabled(index)
-                    }
-                },
-                onDelete: {
-                    deleteFeedbackCount += 1
-                    withAnimation(chipAnimation) {
-                        selectedTagID = nil
-                        onRemoveTag(index)
-                    }
-                }
-            )
-            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -313,42 +159,10 @@ struct PromptTagListView: View {
             return layers > 0 ? "+\(layers)" : "−\(-layers)"
         }
     }
-
-    private static func tint(for emphasis: PromptEmphasis) -> Color {
-        switch direction(of: emphasis) {
-        case .stronger: return Color.accentColor
-        case .negative: return Color.red
-        case .weaker, .neutral: return Color(.secondaryLabel)
-        }
-    }
-
-    private static func fill(for emphasis: PromptEmphasis) -> Color {
-        switch direction(of: emphasis) {
-        case .stronger: return Color.accentColor.opacity(0.16)
-        case .negative: return Color.red.opacity(0.14)
-        case .weaker, .neutral: return Color(.tertiarySystemFill)
-        }
-    }
-
-    private enum Direction {
-        case neutral, stronger, weaker, negative
-    }
-
-    private static func direction(of emphasis: PromptEmphasis) -> Direction {
-        switch emphasis {
-        case .none:
-            return .neutral
-        case .brackets(let layers):
-            return layers > 0 ? .stronger : .weaker
-        case .numeric(let weight):
-            if weight < 0 { return .negative }
-            return weight > 1 ? .stronger : .weaker
-        }
-    }
 }
 
-struct IdentifiedPromptTag: Identifiable, Equatable {
-    struct ID: Hashable {
+nonisolated struct IdentifiedPromptTag: Identifiable, Equatable, Sendable {
+    nonisolated struct ID: Hashable, Sendable {
         let key: String
         let occurrence: Int
     }
@@ -358,36 +172,7 @@ struct IdentifiedPromptTag: Identifiable, Equatable {
     let token: PromptTagToken
 }
 
-private struct PromptTagDropDelegate: DropDelegate {
-    let targetItem: IdentifiedPromptTag
-    let items: [IdentifiedPromptTag]
-    @Binding var draggedTagID: IdentifiedPromptTag.ID?
-    let onMove: (Int, Int) -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let draggedTagID, draggedTagID != targetItem.id else { return }
-        guard let fromIndex = items.firstIndex(where: { $0.id == draggedTagID }) else { return }
-        let toIndex = targetItem.index
-        guard fromIndex != toIndex else { return }
-        self.draggedTagID = PromptTagListView.reorderedIdentity(
-            in: items,
-            movingFrom: fromIndex,
-            to: toIndex
-        )
-        onMove(fromIndex, toIndex)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        draggedTagID = nil
-        return true
-    }
-}
-
-private struct TagEditPopoverView: View {
+struct TagEditPopoverView: View {
     let token: PromptTagToken
     let weightStyle: PromptWeightStyle
     let tagCatalog: any TagCatalogQuerying
@@ -464,7 +249,7 @@ private struct TagEditPopoverView: View {
                 Text(weightDisplayText)
                     .font(.title3.weight(.semibold))
                     .monospacedDigit()
-                    .contentTransition(reduceMotion ? .opacity : .numericText())
+                    .contentTransition(AppMotion.numericTransition(reduceMotion: reduceMotion))
                     .animation(popoverAnimation, value: weightDisplayText)
             } onIncrement: {
                 onAdjustWeight(1)
@@ -485,7 +270,7 @@ private struct TagEditPopoverView: View {
                         .background(Color(.tertiarySystemFill), in: .capsule)
                         .contentShape(.capsule)
                 }
-                .buttonStyle(PromptTagChipButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(AppPressButtonStyle.chip)
                 .disabled(token.emphasis == .none)
                 .accessibilityLabel("重置权重")
 
@@ -503,7 +288,7 @@ private struct TagEditPopoverView: View {
                         )
                         .contentShape(.capsule)
                 }
-                .buttonStyle(PromptTagChipButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(AppPressButtonStyle.chip)
                 .accessibilityLabel(token.isDisabled ? "启用标签" : "临时禁用")
 
                 Button(role: .destructive) {
@@ -518,7 +303,7 @@ private struct TagEditPopoverView: View {
                         .background(Color.red.opacity(0.14), in: .capsule)
                         .contentShape(.capsule)
                 }
-                .buttonStyle(PromptTagChipButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(AppPressButtonStyle.chip)
                 .accessibilityLabel("删除标签")
             }
         }
@@ -577,20 +362,6 @@ private struct TagEditPopoverView: View {
             }
             return "1.0"
         }
-    }
-}
-
-private struct PromptTagChipButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.94 : 1.0))
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
     }
 }
 

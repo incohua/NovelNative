@@ -5,7 +5,7 @@ import SwiftUI
 /// Compact 嵌在 `GeneratePromptSurfaceView` 的展开卡片里，Regular 直接常驻于右侧编辑栏，不自带背景。
 struct GeneratePromptEditorView: View {
     @Bindable var model: GenerateModel
-    var focus: FocusState<PromptEditorField?>.Binding
+    @Binding var focus: PromptEditorField?
     var showsTrailingSubmitButton = true
     var autoFocusOnAppear = true
     var onPasteFromClipboard: (() -> Void)? = nil
@@ -15,7 +15,6 @@ struct GeneratePromptEditorView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var qualityFeedbackCount = 0
-    @State private var modeFocusTask: Task<Void, Never>?
     @State private var isCustomInstructionSheetPresented = false
 
     private var modeSwitchAnimation: Animation {
@@ -46,21 +45,12 @@ struct GeneratePromptEditorView: View {
         )
     }
 
-    private func sendButtonAnimation(isGenerating: Bool) -> Animation {
-        if reduceMotion {
-            return .easeOut(duration: 0.15)
-        }
-        return isGenerating
-            ? .easeOut(duration: 0.1)
-            : .snappy(duration: 0.22).delay(0.06)
-    }
-
     var body: some View {
         SharedPromptEditorView(
             text: $model.activePromptText,
             mode: $model.promptEditorMode,
             tagDraft: $model.tagDraft,
-            focus: focus,
+            focus: $focus,
             placeholder: promptPlaceholder,
             weightStyle: model.promptWeightStyle,
             tagCatalog: model.tagCatalog,
@@ -69,6 +59,7 @@ struct GeneratePromptEditorView: View {
             isEmbeddedInForm: false,
             isMagicRunning: model.isRunningMagicPromptForActiveSegment,
             canUndoMagic: model.canUndoMagicPrompt,
+            magicPreviousText: model.magicPromptPreviousText,
             magicSuccessCount: model.magicPromptSuccessCount,
             magicErrorCount: model.magicPromptErrorCount,
             tokenUsage: (
@@ -84,12 +75,12 @@ struct GeneratePromptEditorView: View {
             },
             onRequestImg2Prompt: model.activePromptSegment == .positive && onRequestImg2Prompt != nil
                 ? {
-                    focus.wrappedValue = nil
+                    focus = nil
                     onRequestImg2Prompt?()
                 }
                 : nil,
             onManageAIPrompts: {
-                focus.wrappedValue = nil
+                focus = nil
                 onFinish()
                 model.openAIPromptSettingsFromEditor()
             },
@@ -98,8 +89,8 @@ struct GeneratePromptEditorView: View {
             onCommitTagDraft: {
                 model.commitTagDraft()
             },
-            onAdjustTrailingWeight: { strengthen in
-                model.adjustActivePromptWeight(strengthen: strengthen)
+            onAdjustWeight: { strengthen, selection in
+                model.adjustActivePromptWeight(strengthen: strengthen, selection: selection)
             },
             onUpdateTag: { index, newText in
                 model.replaceActivePromptTagText(at: index, with: newText)
@@ -122,6 +113,8 @@ struct GeneratePromptEditorView: View {
             onFormat: model.formatActivePrompt,
             onClear: model.clearActivePrompt,
             onPasteFromClipboard: onPasteFromClipboard,
+            selectionTracker: model.promptSelectionTracker,
+            externalProgrammaticSelection: $model.pendingPromptSelection,
             leadingActions: {
                 ZStack(alignment: .leading) {
                     if model.activePromptSegment == .positive {
@@ -147,7 +140,7 @@ struct GeneratePromptEditorView: View {
         )
         .alert("未配置 AI 模型", isPresented: $model.isMagicPromptUnconfiguredAlertPresented) {
             Button("前往设置") {
-                focus.wrappedValue = nil
+                focus = nil
                 onFinish()
                 model.openLLMSettingsFromEditor()
             }
@@ -164,21 +157,26 @@ struct GeneratePromptEditorView: View {
             }
         }
         .onAppear {
+            model.promptSelectionTracker.onSelectionMoved = {
+                guard !isTagMode else { return }
+                scheduleSuggestions(debounceMilliseconds: 90)
+            }
             if autoFocusOnAppear {
-                focus.wrappedValue = isTagMode ? .draft : .text
+                focus = isTagMode ? .draft : .text
             }
             scheduleSuggestions(debounceMilliseconds: 0)
         }
         .onDisappear {
-            modeFocusTask?.cancel()
-            modeFocusTask = nil
+            model.promptSelectionTracker.onSelectionMoved = nil
         }
         .onChange(of: model.promptEditorMode) { _, newMode in
             model.commitTagDraft()
+            if newMode == .tags {
+                model.promptSelectionTracker.clear()
+            }
             let targetField: PromptEditorField = newMode == .text ? .text : .draft
-            if autoFocusOnAppear || focus.wrappedValue != nil {
-                focus.wrappedValue = targetField
-                scheduleModeFocusTransfer(to: targetField)
+            if autoFocusOnAppear || focus != nil {
+                focus = targetField
             }
             scheduleSuggestions(debounceMilliseconds: 0)
         }
@@ -190,6 +188,8 @@ struct GeneratePromptEditorView: View {
         }
         .onChange(of: model.activePromptSegment) { _, _ in
             model.tagDraft = ""
+            model.promptSelectionTracker.clear()
+            model.pendingPromptSelection = nil
             scheduleSuggestions(debounceMilliseconds: 0)
         }
         .onChange(of: model.cooccurrencePackStatus) { _, newStatus in
@@ -201,7 +201,12 @@ struct GeneratePromptEditorView: View {
 
     private func scheduleSuggestions(debounceMilliseconds: Int = 90) {
         let source = isTagMode ? model.tagDraftContext : model.activePromptText
-        model.scheduleTagSuggestions(for: source, debounceMilliseconds: debounceMilliseconds)
+        let cursorOffset = isTagMode ? nil : model.promptSelectionTracker.cursorOffset(in: model.activePromptText)
+        model.scheduleTagSuggestions(
+            for: source,
+            cursorOffset: cursorOffset,
+            debounceMilliseconds: debounceMilliseconds
+        )
     }
 
     private var isTagMode: Bool {
@@ -217,9 +222,26 @@ struct GeneratePromptEditorView: View {
 
     private var sendOrStopButton: some View {
         let isGenerating = model.isGenerating
-        let canSend = model.canStartGeneration
+        let hasPendingPositiveDraft =
+            model.activePromptSegment == .positive
+            && !model.tagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = model.canStartGeneration || hasPendingPositiveDraft
 
-        return ZStack {
+        return HStack(spacing: 8) {
+            if isGenerating || model.queue.isActive {
+                GenerateQueueStatusIndicatorView(
+                    queue: model.queue,
+                    style: .embedded,
+                    onTap: {
+                        onFinish()
+                        model.activeSheet = .queue
+                    },
+                    onStopCurrent: { model.stopCurrentGeneration() },
+                    onStopAll: { model.stopGeneration() }
+                )
+                .transition(stopRingTransition)
+            }
+
             Button(action: triggerSend) {
                 Image(systemName: AppSymbols.submit)
                     .font(.body.weight(.bold))
@@ -231,23 +253,12 @@ struct GeneratePromptEditorView: View {
                     )
                     .contentShape(Circle().inset(by: -2))
             }
-            .buttonStyle(EditorPillButtonStyle(reduceMotion: reduceMotion))
-            .disabled(!canSend || isGenerating)
-            .opacity(isGenerating ? 0 : 1)
-            .scaleEffect(reduceMotion ? 1.0 : (isGenerating ? 0.84 : 1.0))
-            .animation(sendButtonAnimation(isGenerating: isGenerating), value: isGenerating)
+            .buttonStyle(AppPressButtonStyle.pill)
+            .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
             .animation(modeSwitchAnimation, value: canSend)
-            .allowsHitTesting(!isGenerating)
-            .accessibilityHidden(isGenerating)
-            .accessibilityLabel("开始生成")
-
-            if isGenerating {
-                GenerateEditorStopRingLeaf(model: model, size: 40, action: model.stopGeneration)
-                    .transition(stopRingTransition)
-            }
+            .accessibilityLabel(isGenerating ? "加入队列继续生成" : "开始生成")
         }
-        .frame(width: 40, height: 40)
-        .contentShape(Circle().inset(by: -2))
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.24), value: isGenerating)
     }
 
@@ -271,7 +282,7 @@ struct GeneratePromptEditorView: View {
                 HStack(spacing: 4) {
                     Image(systemName: AppSymbols.sparkleSingle)
                         .font(.caption.weight(.semibold))
-                        .symbolEffect(.bounce, value: qualityFeedbackCount)
+                        .symbolEffect(.bounce, value: reduceMotion ? 0 : qualityFeedbackCount)
                     Text(effectivePreset == .light ? "轻量" : "质量词")
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
@@ -281,15 +292,17 @@ struct GeneratePromptEditorView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(isOn ? Color.accentColor : Color(.secondaryLabel))
-                .padding(.horizontal, 9)
-                .frame(height: 32)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
                 .background(
                     isOn ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemFill),
                     in: .capsule
                 )
-                .contentShape(.capsule)
+                .contentShape(.capsule.inset(by: -4))
                 .animation(modeSwitchAnimation, value: effectivePreset)
             }
+            .frame(height: 36)
+            .contentShape(.capsule.inset(by: -4))
             .menuOrder(.fixed)
             .layoutPriority(1)
             .accessibilityLabel("自动质量词，\(NovelParameterLabels.qualityTagPresetTitle(effectivePreset))")
@@ -298,23 +311,23 @@ struct GeneratePromptEditorView: View {
                 HStack(spacing: 4) {
                     Image(systemName: AppSymbols.sparkleSingle)
                         .font(.caption.weight(.semibold))
-                        .symbolEffect(.bounce, value: qualityFeedbackCount)
+                        .symbolEffect(.bounce, value: reduceMotion ? 0 : qualityFeedbackCount)
                     Text("质量词")
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(isOn ? Color.accentColor : Color(.secondaryLabel))
-                .padding(.horizontal, 9)
-                .frame(height: 32)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
                 .background(
                     isOn ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemFill),
                     in: .capsule
                 )
-                .contentShape(.capsule)
+                .contentShape(.capsule.inset(by: -4))
                 .animation(modeSwitchAnimation, value: isOn)
             }
-            .buttonStyle(EditorPillButtonStyle(reduceMotion: reduceMotion))
+            .buttonStyle(AppPressButtonStyle.pill)
             .layoutPriority(1)
             .accessibilityLabel(isOn ? "自动质量词，已开启" : "自动质量词，已关闭")
         }
@@ -356,12 +369,15 @@ struct GeneratePromptEditorView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 10)
-            .frame(height: 32)
+            .frame(height: 36)
             .background(
                 isActive ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemFill),
                 in: .capsule
             )
+            .contentShape(.capsule.inset(by: -4))
         }
+        .frame(height: 36)
+        .contentShape(.capsule.inset(by: -4))
         .menuOrder(.fixed)
         .layoutPriority(1)
         .disabled(isForcedHeavy)
@@ -385,7 +401,7 @@ struct GeneratePromptEditorView: View {
     private var inlineSplitCharactersPill: some View {
         Button {
             if model.convertInlineCharactersToStructured() {
-                focus.wrappedValue = nil
+                focus = nil
                 onFinish()
                 model.activeSheet = .multiCharacter
             }
@@ -399,12 +415,12 @@ struct GeneratePromptEditorView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 9)
-            .frame(height: 32)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
             .background(Color.accentColor.opacity(0.14), in: .capsule)
-            .contentShape(.capsule)
+            .contentShape(.capsule.inset(by: -4))
         }
-        .buttonStyle(EditorPillButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.pill)
         .accessibilityLabel("将行内竖线语法转为结构化多角色")
     }
 
@@ -413,31 +429,13 @@ struct GeneratePromptEditorView: View {
             model.isMagicPromptUnconfiguredAlertPresented = true
             return
         }
-        focus.wrappedValue = nil
+        focus = nil
         isCustomInstructionSheetPresented = true
     }
 
     private func triggerSend() {
-        focus.wrappedValue = nil
+        focus = nil
         onSend()
-    }
-
-    private func scheduleModeFocusTransfer(to targetField: PromptEditorField) {
-        let requiresPromptEditing = autoFocusOnAppear
-        modeFocusTask?.cancel()
-        modeFocusTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled, !requiresPromptEditing || model.isPromptEditing else { return }
-            if focus.wrappedValue == nil {
-                focus.wrappedValue = targetField
-            }
-            try? await Task.sleep(for: .milliseconds(90))
-            guard !Task.isCancelled, !requiresPromptEditing || model.isPromptEditing else { return }
-            if focus.wrappedValue == nil {
-                focus.wrappedValue = targetField
-            }
-            modeFocusTask = nil
-        }
     }
 }
 
@@ -521,6 +519,7 @@ struct GeneratePromptModeControls: View {
                 .foregroundStyle(Color.primary)
                 .frame(width: 32, height: 32)
                 .background(Color(.tertiarySystemFill), in: .capsule)
+                .contentShape(.capsule.inset(by: -6))
                 .buttonStyle(.plain)
         }
     }
@@ -554,43 +553,9 @@ struct GeneratePromptModeControls: View {
     }
 }
 
-private struct GenerateEditorStopRingLeaf: View {
-    let model: GenerateModel
-    let size: CGFloat
-    let action: () -> Void
-
-    private var generationProgress: Double? {
-        guard case .generating(let batch) = model.phase else { return nil }
-        let expectedSteps = model.selectedModel.isV5Medium ? 14 : max(1, model.steps)
-        return batch.estimatedProgress(totalSteps: expectedSteps)
-    }
-
-    var body: some View {
-        GenerateStopRingButton(
-            progress: generationProgress,
-            size: size,
-            action: action
-        )
-    }
-}
-
-private struct EditorPillButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.92 : 1.0))
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
-    }
-}
-
 #if DEBUG
     #Preview {
-        @Previewable @FocusState var focus: PromptEditorField?
+        @Previewable @State var focus: PromptEditorField?
         let model = GenerateModel.preview()
         model.positivePrompt = "1girl, silver hair, serafuku"
         return GeneratePromptEditorView(model: model, focus: $focus, onFinish: {}, onSend: {})

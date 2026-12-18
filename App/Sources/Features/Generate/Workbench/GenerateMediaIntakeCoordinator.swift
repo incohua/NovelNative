@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 final class GenerateMediaIntakeCoordinator {
     enum PendingPostImportAction: Equatable {
         case saveRecipe(StylePresetDraft)
-        case openReference(Data, ReferenceMode)
+        case openReference(Data, ReferenceMode, sourcePrompt: String?, includeArtistTags: Bool)
     }
 
     enum MediaPickerIntent: Equatable {
@@ -88,15 +88,20 @@ final class GenerateMediaIntakeCoordinator {
         }
     }
 
-    /// 等待系统相册/文件选择器完成退场动画后再呈现 `Img2PromptSheet`，避免真机 UIKit 退场窗口内吞弹。
+    /// 等待系统相册/文件选择器完成退场动画后再呈现后续面板，避免真机 UIKit 退场窗口内吞弹。
     func waitForSystemPickerDismissal(since startedAt: ContinuousClock.Instant) async {
         while isMetadataPhotoPickerPresented || isMetadataFileImporterPresented {
             if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(30))
+            try? await Task.sleep(for: .milliseconds(25))
         }
-        let elapsed = ContinuousClock.now - startedAt
-        if elapsed < settleDuration {
-            try? await Task.sleep(for: settleDuration - elapsed)
+        await ModalPresentationCoordinator.waitUntilReadyToPresent(maxWait: max(settleDuration, .milliseconds(500)))
+        guard !Task.isCancelled else { return }
+        if settleDuration > .zero {
+            let elapsed = ContinuousClock.now - startedAt
+            let minimumFloor = min(settleDuration, .milliseconds(120))
+            if elapsed < minimumFloor {
+                try? await Task.sleep(for: minimumFloor - elapsed)
+            }
         }
     }
 
@@ -158,6 +163,8 @@ final class GenerateMediaIntakeCoordinator {
             case .generateIntake:
                 let outcome = try await ImageMetadataImportLoader.loadForGenerateIntake(from: rawData)
                 guard !Task.isCancelled else { return }
+                await waitForSystemPickerDismissal(since: startedAt)
+                guard !Task.isCancelled else { return }
                 routeGenerateIntakeOutcome(outcome, model: model)
             }
         } catch {
@@ -203,6 +210,8 @@ final class GenerateMediaIntakeCoordinator {
                         let outcome = try await ImageMetadataImportLoader.loadForGenerateIntake(
                             fromSecurityScopedURL: url
                         )
+                        guard !Task.isCancelled else { return }
+                        await self.waitForSystemPickerDismissal(since: startedAt)
                         guard !Task.isCancelled else { return }
                         self.routeGenerateIntakeOutcome(outcome, model: model)
                     }
@@ -326,11 +335,27 @@ final class GenerateMediaIntakeCoordinator {
     func handlePostImportDismiss(model: GenerateModel) {
         guard let action = pendingPostImportAction else { return }
         pendingPostImportAction = nil
-        switch action {
-        case .saveRecipe(let draft):
-            model.onSaveImportedAsRecipe?(draft)
-        case .openReference(let data, let mode):
-            model.stagePickedReferenceImage(data, mode: mode)
+        let performAction: @MainActor () -> Void = {
+            switch action {
+            case .saveRecipe(let draft):
+                model.onSaveImportedAsRecipe?(draft)
+            case .openReference(let data, let mode, let sourcePrompt, let includeArtistTags):
+                model.replicateStyleFromReferenceImage(
+                    data,
+                    mode: mode,
+                    sourcePrompt: sourcePrompt,
+                    includeArtistTags: includeArtistTags
+                )
+            }
+        }
+        if ModalPresentationCoordinator.activeTransitioningPresentedViewController() != nil {
+            metadataImportTask?.cancel()
+            metadataImportTask = ModalPresentationCoordinator.scheduleAfterDismissal { [weak self] in
+                performAction()
+                self?.metadataImportTask = nil
+            }
+        } else {
+            performAction()
         }
     }
 }

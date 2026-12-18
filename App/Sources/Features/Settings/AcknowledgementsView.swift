@@ -16,6 +16,7 @@ struct AcknowledgementsView: View {
                 }
             }
         }
+        .settingsRegularContentWidth()
         .navigationTitle("开源许可与数据致谢")
         .navigationBarTitleDisplayMode(.inline)
     }

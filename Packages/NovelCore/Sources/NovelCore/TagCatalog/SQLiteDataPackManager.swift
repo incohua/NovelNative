@@ -25,8 +25,10 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
 
     private var status: CooccurrenceDataPackStatus = .notInstalled
     private var mountedURL: URL?
-    private var activeDownloadTask: Task<CooccurrenceDataPackStatus, any Error>?
+    private var activeDownloadTask: Task<Void, Never>?
     private var activeInstallID: UUID?
+    private var activeWaiters: [UUID: CheckedContinuation<CooccurrenceDataPackStatus, any Error>] = [:]
+    private let progressObservers = Mutex<[UUID: @Sendable (CooccurrenceDataPackStatus) -> Void]>([:])
     private var failedMountSignature: FailedMountSignature?
     internal private(set) var mountVerificationCount = 0
 
@@ -75,43 +77,66 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
         onProgress: (@Sendable (CooccurrenceDataPackStatus) -> Void)? = nil
     ) async throws(CooccurrenceDataPackError) -> CooccurrenceDataPackStatus {
         if case .installed = await currentStatus() {
+            onProgress?(status)
             return status
         }
 
-        if let existingTask = activeDownloadTask {
-            do {
-                return try await existingTask.value
-            } catch let packError as CooccurrenceDataPackError {
-                throw packError
-            } catch {
-                throw .cancelled
-            }
+        let observerID = UUID()
+        if let onProgress {
+            progressObservers.withLock { $0[observerID] = onProgress }
         }
-
-        failedMountSignature = nil
-        let installID = UUID()
-        activeInstallID = installID
-        let task = Task<CooccurrenceDataPackStatus, any Error> {
-            try await self.performInstall(installID: installID, onProgress: onProgress)
-        }
-        activeDownloadTask = task
         defer {
-            if activeInstallID == installID {
-                activeDownloadTask = nil
-                activeInstallID = nil
-            }
+            progressObservers.withLock { _ = $0.removeValue(forKey: observerID) }
         }
 
+        let installID: UUID
+        if let existingInstallID = activeInstallID, activeDownloadTask != nil {
+            installID = existingInstallID
+            if status.isBusy {
+                onProgress?(status)
+            }
+        } else {
+            failedMountSignature = nil
+            let newInstallID = UUID()
+            activeInstallID = newInstallID
+            activeWaiters = [:]
+            let newTask = Task<Void, Never> {
+                let outcome: Result<CooccurrenceDataPackStatus, any Error>
+                do {
+                    let result = try await self.performInstall(installID: newInstallID)
+                    outcome = .success(result)
+                } catch {
+                    outcome = .failure(error)
+                }
+                self.finishInstallTask(installID: newInstallID, outcome: outcome)
+            }
+            activeDownloadTask = newTask
+            installID = newInstallID
+        }
+
+        let waiterID = UUID()
         do {
-            return try await task.value
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if Task.isCancelled || activeInstallID != installID {
+                        continuation.resume(throwing: CancellationError())
+                        if activeInstallID == installID, activeWaiters.isEmpty {
+                            Task {
+                                await self.handleWaiterCancelled(installID: installID, waiterID: waiterID)
+                            }
+                        }
+                        return
+                    }
+                    activeWaiters[waiterID] = continuation
+                }
+            } onCancel: {
+                Task {
+                    await self.handleWaiterCancelled(installID: installID, waiterID: waiterID)
+                }
+            }
         } catch let packError as CooccurrenceDataPackError {
             throw packError
         } catch is CancellationError {
-            if activeInstallID == installID {
-                cleanupTempFiles()
-                status = .notInstalled
-                onProgress?(.notInstalled)
-            }
             throw .cancelled
         } catch {
             throw .ioFailed
@@ -120,18 +145,22 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
 
     public func cancelDownload() async {
         activeInstallID = nil
+        let pendingWaiters = activeWaiters
+        activeWaiters.removeAll()
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
         cleanupTempFiles()
         if mountedURL == nil {
             status = .notInstalled
+            broadcast(.notInstalled)
+        }
+        for continuation in pendingWaiters.values {
+            continuation.resume(throwing: CooccurrenceDataPackError.cancelled)
         }
     }
 
     public func uninstall() async throws {
-        activeInstallID = nil
-        activeDownloadTask?.cancel()
-        activeDownloadTask = nil
+        await cancelDownload()
         await onBeforeReplaceOrRemove?()
         mountedURL = nil
         failedMountSignature = nil
@@ -145,6 +174,37 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
         await onDidChangeDatabase?(nil)
     }
 
+    private func finishInstallTask(
+        installID: UUID,
+        outcome: Result<CooccurrenceDataPackStatus, any Error>
+    ) {
+        guard activeInstallID == installID else { return }
+        activeDownloadTask = nil
+        activeInstallID = nil
+        let waiters = activeWaiters
+        activeWaiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume(with: outcome)
+        }
+    }
+
+    private func handleWaiterCancelled(installID: UUID, waiterID: UUID) async {
+        if let continuation = activeWaiters.removeValue(forKey: waiterID) {
+            continuation.resume(throwing: CancellationError())
+        }
+        guard activeInstallID == installID, activeWaiters.isEmpty else {
+            return
+        }
+        await cancelDownload()
+    }
+
+    private nonisolated func broadcast(_ newStatus: CooccurrenceDataPackStatus) {
+        let callbacks = progressObservers.withLock { Array($0.values) }
+        for callback in callbacks {
+            callback(newStatus)
+        }
+    }
+
     private func updateDownloadingStatus(_ progressStatus: CooccurrenceDataPackStatus, installID: UUID) {
         guard activeInstallID == installID else { return }
         if case .downloading = status {
@@ -153,8 +213,7 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
     }
 
     private func ensureNotCancelled(
-        installID: UUID,
-        onProgress: (@Sendable (CooccurrenceDataPackStatus) -> Void)?
+        installID: UUID
     ) throws(CooccurrenceDataPackError) {
         guard !Task.isCancelled, activeInstallID == installID else {
             if activeInstallID == installID {
@@ -162,22 +221,21 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
                 if mountedURL == nil {
                     status = .notInstalled
                 }
-                onProgress?(.notInstalled)
+                broadcast(.notInstalled)
             }
             throw .cancelled
         }
     }
 
     private func performInstall(
-        installID: UUID,
-        onProgress: (@Sendable (CooccurrenceDataPackStatus) -> Void)?
+        installID: UUID
     ) async throws(CooccurrenceDataPackError) -> CooccurrenceDataPackStatus {
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
         guard manifest.downloadURL.scheme?.lowercased() == "https",
             DataPackFileHasher.isSafeSinglePathSegment(manifest.databaseFileName),
             DataPackFileHasher.isValidSHA256Hex(manifest.sha256)
         else {
-            try fail(with: .checksumMismatch, installID: installID, onProgress: onProgress)
+            try fail(with: .checksumMismatch, installID: installID)
         }
         try ensureDirectoryExcludedFromBackup()
         cleanupTempFiles()
@@ -188,7 +246,7 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
             totalBytes: manifest.fileSize
         )
         status = initial
-        onProgress?(initial)
+        broadcast(initial)
 
         var request = URLRequest(url: manifest.downloadURL)
         request.httpMethod = "GET"
@@ -221,8 +279,8 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
                     receivedBytes: received,
                     totalBytes: expectedTotal
                 )
-                onProgress?(progressStatus)
                 if let self {
+                    self.broadcast(progressStatus)
                     Task {
                         await self.updateDownloadingStatus(progressStatus, installID: installID)
                     }
@@ -237,24 +295,24 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
             {
                 if activeInstallID == installID {
                     status = .notInstalled
-                    onProgress?(.notInstalled)
+                    broadcast(.notInstalled)
                 }
                 throw .cancelled
             }
             if progressState.withLock(\.receivedAnyBytes) {
-                try fail(with: .downloadInterrupted, installID: installID, onProgress: onProgress)
+                try fail(with: .downloadInterrupted, installID: installID)
             }
             Log.network.error("下载 SQLite 词库包失败: \(String(describing: type(of: error)), privacy: .public)")
-            try fail(with: .networkFailed, installID: installID, onProgress: onProgress)
+            try fail(with: .networkFailed, installID: installID)
         }
 
         let fileManager = FileManager.default
         defer { try? fileManager.removeItem(at: downloadedURL) }
 
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
 
         guard (200..<300).contains(response.statusCode) else {
-            try fail(with: .httpFailed(response.statusCode), installID: installID, onProgress: onProgress)
+            try fail(with: .httpFailed(response.statusCode), installID: installID)
         }
 
         do {
@@ -264,12 +322,12 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
             try fileManager.moveItem(at: downloadedURL, to: downloadTempURL)
         } catch {
             cleanupTempFiles()
-            try fail(with: .ioFailed, installID: installID, onProgress: onProgress)
+            try fail(with: .ioFailed, installID: installID)
         }
 
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
         status = .verifying
-        onProgress?(.verifying)
+        broadcast(.verifying)
 
         let hashed: (sha256Hex: String, size: Int64)
         do {
@@ -278,34 +336,34 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
             if activeInstallID == installID {
                 cleanupTempFiles()
                 status = .notInstalled
-                onProgress?(.notInstalled)
+                broadcast(.notInstalled)
             }
             throw .cancelled
         } catch {
             cleanupTempFiles()
-            try fail(with: error, installID: installID, onProgress: onProgress)
+            try fail(with: error, installID: installID)
         }
 
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
 
         let maxAllowedBytes = max(manifest.fileSize * 2, 512 * 1024 * 1024)
         guard hashed.size <= maxAllowedBytes,
             hashed.sha256Hex == manifest.sha256.lowercased()
         else {
             cleanupTempFiles()
-            try fail(with: .checksumMismatch, installID: installID, onProgress: onProgress)
+            try fail(with: .checksumMismatch, installID: installID)
         }
 
         do {
             try verifySQLiteDatabase(at: downloadTempURL, fullIntegrityCheck: true)
         } catch {
             cleanupTempFiles()
-            try fail(with: .corruptedDatabase, installID: installID, onProgress: onProgress)
+            try fail(with: .corruptedDatabase, installID: installID)
         }
 
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
         await onBeforeReplaceOrRemove?()
-        try ensureNotCancelled(installID: installID, onProgress: onProgress)
+        try ensureNotCancelled(installID: installID)
         mountedURL = nil
 
         do {
@@ -322,23 +380,22 @@ public actor SQLiteDataPackManager: SQLiteDataPackManaging {
             )
             status = installedStatus
             await onDidChangeDatabase?(installedDatabaseURL)
-            onProgress?(installedStatus)
+            broadcast(installedStatus)
             return installedStatus
         } catch {
             cleanupTempFiles()
-            try fail(with: .installationFailed, installID: installID, onProgress: onProgress)
+            try fail(with: .installationFailed, installID: installID)
         }
     }
 
     private func fail(
         with error: CooccurrenceDataPackError,
-        installID: UUID,
-        onProgress: (@Sendable (CooccurrenceDataPackStatus) -> Void)?
+        installID: UUID
     ) throws(CooccurrenceDataPackError) -> Never {
         if activeInstallID == installID {
             let failed = CooccurrenceDataPackStatus.failed(error)
             status = failed
-            onProgress?(failed)
+            broadcast(failed)
         }
         throw error
     }

@@ -100,6 +100,23 @@ public struct ApplicationSupportImageFileStore: GalleryImageFileStore {
         return total
     }
 
+    /// 同步拍摄当前图库目录内已存在的文件名快照，供并发清空时精确按快照删除而不误伤清空后新入库的作品。
+    public func snapshotImageFileNames() -> [String] {
+        guard FileManager.default.fileExists(atPath: directoryURL.path(percentEncoded: false)) else {
+            return []
+        }
+        do {
+            let urls = try FileManager.default.contentsOfDirectory(
+                at: directoryURL,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            return urls.map(\.lastPathComponent)
+        } catch {
+            return []
+        }
+    }
+
     public func removeAllImages() throws {
         guard FileManager.default.fileExists(atPath: directoryURL.path(percentEncoded: false)) else {
             return

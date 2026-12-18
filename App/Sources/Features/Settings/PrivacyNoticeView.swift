@@ -58,6 +58,7 @@ struct PrivacyNoticeView: View {
                 )
             }
         }
+        .settingsRegularContentWidth()
         .navigationTitle("隐私说明")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -12,10 +12,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var isTabBarHidden: Bool {
-        (app.selectedTab == .generate && app.generate.isPromptEditing)
-            || (app.selectedTab == .gallery && (app.gallery.isSelecting || app.gallery.isViewerPresented))
-            || (app.selectedTab == .recipe && app.isRecipeSelecting)
+    static func minimizesTabBarOnScrollDown(for tab: AppTab) -> Bool {
+        tab == .gallery
     }
 
     var body: some View {
@@ -25,7 +23,8 @@ struct RootView: View {
                     model: app.generate,
                     gallery: app.gallery,
                     onSaveStylePreset: app.presentSaveStylePreset,
-                    onPresentImg2Prompt: app.presentImg2Prompt(imageData:origin:isPreNormalized:)
+                    onPresentImg2Prompt: app.presentImg2Prompt(imageData:origin:isPreNormalized:),
+                    onPresentLocalUpscale: app.presentLocalUpscaleFromGenerate
                 )
                 .background {
                     TabSwitchTransitionInstaller(coordinator: tabTransitionCoordinator)
@@ -51,7 +50,8 @@ struct RootView: View {
                     onOpenRefine: app.openRefineFromGallery,
                     onOpenArtworkAction: app.openArtworkFromGallery,
                     onSaveStylePreset: app.presentSaveStylePreset,
-                    onImg2Prompt: app.presentImg2Prompt(from:)
+                    onImg2Prompt: app.presentImg2Prompt(from:),
+                    onLocalUpscale: app.presentLocalUpscale(from:)
                 )
                 .toolbarVisibility(
                     (app.gallery.isSelecting || app.gallery.isViewerPresented) ? .hidden : .automatic,
@@ -77,8 +77,7 @@ struct RootView: View {
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .animation(AppMotion.chrome(reduceMotion: reduceMotion), value: isTabBarHidden)
+        .tabBarMinimizeBehavior(Self.minimizesTabBarOnScrollDown(for: app.selectedTab) ? .onScrollDown : .never)
         .onAppear {
             app.onWillChangeTab = { [weak tabTransitionCoordinator] previous, next in
                 tabTransitionCoordinator?.prepareProgrammaticTransition(from: previous, to: next)
@@ -113,9 +112,19 @@ struct RootView: View {
             await app.settings.translation.finishApplePackPreparation(generation: generation)
         }
         .onChange(of: scenePhase) { _, newPhase in
-            guard newPhase == .active, app.settings.translation.applePackStatus != .installed else { return }
-            Task {
-                await app.settings.translation.refreshApplePackStatus()
+            switch newPhase {
+            case .active:
+                guard app.settings.translation.applePackStatus != .installed else { return }
+                Task {
+                    await app.settings.translation.refreshApplePackStatus()
+                }
+            case .background:
+                // 退入后台时立刻提交 5 秒撤销删除窗口与防抖参数落盘，防止被系统杀进程留下孤儿原图或丢失最近调参
+                app.gallery.commitPendingDeletion()
+                app.generate.commitPendingRecipeDeletion()
+                app.generate.flushPendingParameterPersistence()
+            default:
+                break
             }
         }
         .sheet(isPresented: $app.isOnboardingPresented) {
@@ -151,12 +160,17 @@ struct RootView: View {
                         pendingImg2PromptOutcome = (outcome, context.origin)
                     }
                 )
+            case .localUpscale(let session, let origin):
+                LocalUpscaleSheet(model: session) { output in
+                    app.handleLocalUpscaleCompleted(output, origin: origin)
+                }
             }
         }
         .onDisappear {
             deferredRootModalTask?.cancel()
             deferredRootModalTask = nil
         }
+        .sensoryFeedback(.success, trigger: app.localUpscaleCompletionFeedbackCount)
         .onOpenURL { url in
             app.handleIncomingFileURL(url)
         }
@@ -206,11 +220,10 @@ struct RootView: View {
         if let pending = pendingImg2PromptOutcome {
             pendingImg2PromptOutcome = nil
             if case .saveAsRecipe = pending.outcome {
-                // 连续切换根级 Sheet 时短暂让出退场帧，防止真机 UIKit 退场动画尚未收尾吞掉新 Sheet
+                // 连续切换根级 Sheet 时等待 UIKit 真实退场完成，避免真机吞掉新 Sheet
                 deferredRootModalTask?.cancel()
-                deferredRootModalTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(180))
-                    guard !Task.isCancelled, app.activeRootModal == nil else { return }
+                deferredRootModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+                    guard app.activeRootModal == nil else { return }
                     app.handleImg2PromptOutcome(pending.outcome, origin: pending.origin)
                     deferredRootModalTask = nil
                 }
@@ -221,7 +234,11 @@ struct RootView: View {
         }
         if let action = pendingAfterPresetEditorDismiss {
             pendingAfterPresetEditorDismiss = nil
-            action()
+            deferredRootModalTask?.cancel()
+            deferredRootModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+                action()
+                deferredRootModalTask = nil
+            }
         }
     }
 }
@@ -231,6 +248,10 @@ struct RootView: View {
 private struct GenerateTabLabel: View {
     let generate: GenerateModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func minimizesTabBarOnScrollDown(for tab: AppTab) -> Bool {
+        tab == .gallery
+    }
 
     var body: some View {
         Label {

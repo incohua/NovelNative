@@ -109,6 +109,7 @@ final class GalleryCollectionViewCell: UICollectionViewCell {
         view.layer.shadowOpacity = 0.35
         view.layer.shadowRadius = 2
         view.layer.shadowOffset = CGSize(width: 0, height: 1)
+        view.layer.shadowPath = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 22, height: 22)).cgPath
         view.isHidden = true
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
@@ -130,6 +131,7 @@ final class GalleryCollectionViewCell: UICollectionViewCell {
     private var loadedMaxPixelSize: Int = 0
     private var imageTask: ImageTask?
     private var loadTask: Task<Void, Never>?
+    private var transparencyTask: Task<Void, Never>?
     private var hasVisibleTags = false
 
     override init(frame: CGRect) {
@@ -243,11 +245,36 @@ final class GalleryCollectionViewCell: UICollectionViewCell {
     private func applyRenderedImage(_ image: UIImage, fileName: String) {
         imageView.image = image
         placeholderImageView.isHidden = true
-        let hasAlpha = ImageTransparencyDetector.hasMeaningfulTransparency(
-            in: image,
-            cacheKey: "gallery-thumb-\(fileName)"
-        )
-        imageView.backgroundColor = hasAlpha ? TransparencyCheckerboardPattern.adaptiveColor : .clear
+        transparencyTask?.cancel()
+        transparencyTask = nil
+
+        guard let cgImage = image.cgImage else {
+            imageView.backgroundColor = .clear
+            return
+        }
+        switch cgImage.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            imageView.backgroundColor = .clear
+            return
+        default:
+            break
+        }
+
+        let cacheKey = "gallery-thumb-\(fileName)"
+        if let cached = ImageTransparencyDetector.cachedTransparency(for: cacheKey) {
+            imageView.backgroundColor = cached ? TransparencyCheckerboardPattern.adaptiveColor : .clear
+            return
+        }
+
+        imageView.backgroundColor = .clear
+        transparencyTask = Task { @MainActor [weak self] in
+            let hasAlpha = await ImageTransparencyDetector.detectMeaningfulTransparency(
+                in: cgImage,
+                cacheKey: cacheKey
+            )
+            guard !Task.isCancelled, let self, self.loadedFileName == fileName else { return }
+            self.imageView.backgroundColor = hasAlpha ? TransparencyCheckerboardPattern.adaptiveColor : .clear
+        }
     }
 
     private func setupHierarchy() {
@@ -444,5 +471,7 @@ final class GalleryCollectionViewCell: UICollectionViewCell {
         imageTask = nil
         loadTask?.cancel()
         loadTask = nil
+        transparencyTask?.cancel()
+        transparencyTask = nil
     }
 }

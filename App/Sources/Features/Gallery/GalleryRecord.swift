@@ -15,6 +15,8 @@ nonisolated final class GalleryRecord {
     var negativePrompt: String = ""
     var isFavorite: Bool = false
     var customTags: [String] = []
+    var stylePresetID: UUID? = nil
+    var stylePresetName: String? = nil
     var snapshotData: Data = Data()
 
     init(
@@ -29,6 +31,8 @@ nonisolated final class GalleryRecord {
         negativePrompt: String,
         isFavorite: Bool = false,
         customTags: [String] = [],
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         snapshotData: Data
     ) {
         self.id = id
@@ -42,6 +46,8 @@ nonisolated final class GalleryRecord {
         self.negativePrompt = negativePrompt
         self.isFavorite = isFavorite
         self.customTags = customTags
+        self.stylePresetID = stylePresetID
+        self.stylePresetName = stylePresetName
         self.snapshotData = snapshotData
     }
 }

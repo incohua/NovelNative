@@ -6,6 +6,8 @@ enum GenerateSheetDestination: String, Identifiable {
     case multiCharacter
     case references
     case stylePresets
+    case styleComparison
+    case queue
     case refine
     case enhance
 

@@ -107,7 +107,7 @@ struct GalleryViewerBottomBarView: View {
                             .frame(width: 44, height: 44)
                     }
                 }
-                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffect(shareItem != nil ? .regular.interactive() : .regular, in: .circle)
                 .glassEffectID("viewer-share-action", in: glassNamespace)
 
                 HStack(spacing: 2) {
@@ -122,7 +122,7 @@ struct GalleryViewerBottomBarView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
                     }
-                    .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.opacityOnly)
                     .disabled(!canEditGalleryMetadata)
                     .accessibilityLabel(item.isFavorite ? "取消收藏" : "收藏")
 
@@ -132,12 +132,12 @@ struct GalleryViewerBottomBarView: View {
                     } label: {
                         Image(systemName: AppSymbols.save)
                             .font(.body.weight(.medium))
-                            .symbolEffect(.bounce, value: saveBounceCount)
+                            .symbolEffect(.bounce, value: reduceMotion ? 0 : saveBounceCount)
                             .foregroundStyle(isSavingPhoto ? Color.secondary : Color.primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
                     }
-                    .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.opacityOnly)
                     .disabled(isSavingPhoto)
                     .accessibilityLabel("保存到相册")
 
@@ -152,7 +152,7 @@ struct GalleryViewerBottomBarView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
                     }
-                    .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.opacityOnly)
                     .disabled(!canEditGalleryMetadata)
                     .accessibilityLabel("编辑标签")
 
@@ -163,7 +163,7 @@ struct GalleryViewerBottomBarView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
                     }
-                    .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.opacityOnly)
                     .accessibilityLabel("生成信息")
                     .accessibilityAddTraits(isMetadataActive ? .isSelected : [])
 
@@ -174,7 +174,7 @@ struct GalleryViewerBottomBarView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
                     }
-                    .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.opacityOnly)
                     .accessibilityLabel("同款生成")
                 }
                 .padding(.horizontal, 6)
@@ -190,7 +190,7 @@ struct GalleryViewerBottomBarView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
-                .buttonStyle(ViewerBarButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(AppPressButtonStyle.opacityOnly)
                 .glassEffect(.regular.interactive(), in: .circle)
                 .glassEffectID("viewer-delete-action", in: glassNamespace)
                 .anchoredDestructiveActionSheet(
@@ -203,20 +203,6 @@ struct GalleryViewerBottomBarView: View {
                 .accessibilityLabel("删除作品")
             }
         }
-    }
-}
-
-private struct ViewerBarButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.88 : 1.0))
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
     }
 }
 

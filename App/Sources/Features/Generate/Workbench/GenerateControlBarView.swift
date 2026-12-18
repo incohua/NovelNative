@@ -6,6 +6,7 @@ import SwiftUI
 struct GenerateControlBarView: View {
     @Bindable var model: GenerateModel
     var showsPanelShortcuts = true
+    var enableGenerateShortcut = true
     var onTriggerMetadataImport: (MetadataImportSource) -> Void = { _ in }
     var onTriggerImg2Prompt: ((MetadataImportSource) -> Void)? = nil
     var onOpenStylePresets: (() -> Void)? = nil
@@ -64,8 +65,8 @@ struct GenerateControlBarView: View {
                 model: model,
                 controlHeight: Self.controlHeight,
                 reduceMotion: reduceMotion,
-                onTriggerGenerate: triggerGenerate,
-                onTriggerStop: triggerStopGeneration
+                enableGenerateShortcut: enableGenerateShortcut,
+                onTriggerGenerate: triggerGenerate
             )
         }
     }
@@ -133,6 +134,8 @@ struct GenerateControlBarView: View {
                 .background(Color(.tertiarySystemFill), in: .circle)
                 .contentShape(Circle().inset(by: -2))
         }
+        .frame(width: Self.controlHeight, height: Self.controlHeight)
+        .contentShape(Circle().inset(by: -2))
         .menuOrder(.fixed)
         .accessibilityLabel("添加图片或参考设置")
         .accessibilityIdentifier(AccessibilityID.Generate.attachmentsMenu)
@@ -259,6 +262,8 @@ struct GenerateControlBarView: View {
             .contentShape(.capsule)
             .animation(summaryAnimation, value: isHighlighted)
         }
+        .frame(height: Self.controlHeight)
+        .contentShape(.capsule)
         .menuOrder(.fixed)
         .accessibilityLabel("画幅，\(NovelParameterLabels.resolutionTitle(model.selectedResolution))")
         .accessibilityIdentifier(AccessibilityID.Generate.aspectRatioMenu)
@@ -266,10 +271,12 @@ struct GenerateControlBarView: View {
 
     private var recipeButton: some View {
         let activePreset = model.activeStylePreset
+        let comparisonPreset = model.comparisonStylePreset
+        let isComparison = activePreset != nil && comparisonPreset != nil
         let isActive = activePreset != nil
 
         return Button(action: openStylePresets) {
-            Image(systemName: AppSymbols.stylePreset)
+            Image(systemName: isComparison ? AppSymbols.compare : AppSymbols.stylePreset)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(isActive ? Color.accentColor : Color(.secondaryLabel))
                 .frame(width: Self.controlHeight, height: Self.controlHeight)
@@ -279,27 +286,60 @@ struct GenerateControlBarView: View {
                 )
                 .contentShape(Circle().inset(by: -2))
                 .animation(summaryAnimation, value: isActive)
+                .animation(summaryAnimation, value: isComparison)
         }
-        .buttonStyle(GenerateControlActionButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.pill)
         .contextMenu {
-            if let activePreset {
-                Button("切换配方…", systemImage: AppSymbols.stylePreset, action: openStylePresets)
-                Button(
-                    "取消套用「\(activePreset.name)」",
-                    systemImage: AppSymbols.close,
-                    role: .destructive
-                ) {
+            if isComparison {
+                Button("调整对比配方…", systemImage: AppSymbols.compare, action: openStyleComparison)
+                Button("互换 A / B", systemImage: AppSymbols.swapDimensions) {
                     withAnimation(summaryAnimation) {
-                        model.clearStylePreset()
+                        model.swapStyleComparisonRecipes()
+                    }
+                }
+                Button("退出双配方对比", systemImage: AppSymbols.close, role: .destructive) {
+                    withAnimation(summaryAnimation) {
+                        model.clearStyleComparison(clearAll: false)
+                    }
+                }
+            } else {
+                if model.canUseStyleComparison {
+                    Button("双配方对比…", systemImage: AppSymbols.compare, action: openStyleComparison)
+                }
+                if let activePreset {
+                    Button("切换配方…", systemImage: AppSymbols.stylePreset, action: openStylePresets)
+                    Button(
+                        "取消套用「\(activePreset.name)」",
+                        systemImage: AppSymbols.close,
+                        role: .destructive
+                    ) {
+                        withAnimation(summaryAnimation) {
+                            model.clearStylePreset()
+                        }
                     }
                 }
             }
         }
         .accessibilityLabel(
-            activePreset.map { String(localized: "配方，已启用 \($0.name)") }
-                ?? String(localized: "配方")
+            recipeButtonAccessibilityLabel(
+                activePreset: activePreset,
+                comparisonPreset: comparisonPreset
+            )
         )
         .accessibilityIdentifier(AccessibilityID.Generate.stylePresetsButton)
+    }
+
+    private func recipeButtonAccessibilityLabel(
+        activePreset: StylePreset?,
+        comparisonPreset: StylePreset?
+    ) -> String {
+        if let activePreset, let comparisonPreset {
+            return String(localized: "双配方对比，\(activePreset.name) 对比 \(comparisonPreset.name)")
+        }
+        if let activePreset {
+            return String(localized: "配方，已启用 \(activePreset.name)")
+        }
+        return String(localized: "配方")
     }
 
     private var parametersButton: some View {
@@ -317,7 +357,7 @@ struct GenerateControlBarView: View {
                 .contentShape(Circle().inset(by: -2))
                 .animation(summaryAnimation, value: isActive)
         }
-        .buttonStyle(GenerateControlActionButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.pill)
         .accessibilityLabel("参数")
         .accessibilityIdentifier(AccessibilityID.Generate.parametersButton)
     }
@@ -401,15 +441,19 @@ struct GenerateControlBarView: View {
         model.startGeneration()
     }
 
-    private func triggerStopGeneration() {
-        model.stopGeneration()
-    }
-
     private func openStylePresets() {
         if let onOpenStylePresets {
             onOpenStylePresets()
         } else {
-            model.activeSheet = .stylePresets
+            model.activeSheet = model.isStyleComparisonActive ? .styleComparison : .stylePresets
+        }
+    }
+
+    private func openStyleComparison() {
+        if let onOpenStylePresets {
+            onOpenStylePresets()
+        } else {
+            model.activeSheet = .styleComparison
         }
     }
 
@@ -438,101 +482,51 @@ struct GenerateControlBarView: View {
     }
 }
 
-/// 隔离订阅 `model.phase`（SSE 步数进度）的叶子视图，避免流式中间帧高频重算整条 `GenerateControlBarView`。
+/// 右端主生成按钮叶子视图：生成进行中始终保持可点排队，点击即刻入队不阻塞当前编辑与连点。
 private struct GenerateTrailingActionLeaf: View {
     let model: GenerateModel
     let controlHeight: CGFloat
     let reduceMotion: Bool
+    let enableGenerateShortcut: Bool
     let onTriggerGenerate: () -> Void
-    let onTriggerStop: () -> Void
 
     private var summaryAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.22)
     }
 
-    private var stopRingTransition: AnyTransition {
-        if reduceMotion {
-            return .opacity.animation(.easeOut(duration: 0.15))
-        }
-        return .asymmetric(
-            insertion: .scale(scale: 0.84)
-                .combined(with: .opacity)
-                .animation(.snappy(duration: 0.22).delay(0.06)),
-            removal: .scale(scale: 0.84)
-                .combined(with: .opacity)
-                .animation(.easeOut(duration: 0.1))
-        )
-    }
-
-    private func sendButtonAnimation(isGenerating: Bool) -> Animation {
-        if reduceMotion {
-            return .easeOut(duration: 0.15)
-        }
-        return isGenerating
-            ? .easeOut(duration: 0.1)
-            : .snappy(duration: 0.22).delay(0.06)
-    }
-
-    private var generationProgress: Double? {
-        guard case .generating(let batch) = model.phase else { return nil }
-        let expectedSteps = model.selectedModel.isV5Medium ? 14 : max(1, model.steps)
-        return batch.estimatedProgress(totalSteps: expectedSteps)
-    }
-
     var body: some View {
-        let isGenerating = model.isGenerating
         let canSend = model.canStartGeneration
+        let isGenerating = model.isGenerating
 
-        ZStack {
-            Button(action: onTriggerGenerate) {
-                Image(systemName: AppSymbols.submit)
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(canSend ? .white : Color(.tertiaryLabel))
-                    .frame(width: controlHeight, height: controlHeight)
-                    .background(
-                        canSend ? Color.accentColor : Color(.tertiarySystemFill),
-                        in: .circle
-                    )
-                    .contentShape(Circle().inset(by: -2))
-            }
-            .buttonStyle(GenerateControlActionButtonStyle(reduceMotion: reduceMotion))
-            .disabled(!canSend || isGenerating)
-            .opacity(isGenerating ? 0 : 1)
-            .scaleEffect(reduceMotion ? 1.0 : (isGenerating ? 0.84 : 1.0))
-            .animation(sendButtonAnimation(isGenerating: isGenerating), value: isGenerating)
-            .animation(summaryAnimation, value: canSend)
-            .allowsHitTesting(!isGenerating)
-            .accessibilityHidden(isGenerating)
-            .accessibilityLabel("生成")
-            .accessibilityIdentifier(AccessibilityID.Generate.submitButton)
-
-            if isGenerating {
-                GenerateStopRingButton(
-                    progress: generationProgress,
-                    size: controlHeight,
-                    action: onTriggerStop
+        Button(action: onTriggerGenerate) {
+            Image(systemName: AppSymbols.submit)
+                .font(.body.weight(.bold))
+                .foregroundStyle(canSend ? .white : Color(.tertiaryLabel))
+                .frame(width: controlHeight, height: controlHeight)
+                .background(
+                    canSend ? Color.accentColor : Color(.tertiarySystemFill),
+                    in: .circle
                 )
-                .accessibilityIdentifier(AccessibilityID.Generate.stopButton)
-                .transition(stopRingTransition)
-            }
+                .contentShape(Circle().inset(by: -2))
         }
-        .frame(width: controlHeight, height: controlHeight)
-        .contentShape(Circle().inset(by: -2))
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.24), value: isGenerating)
+        .buttonStyle(AppPressButtonStyle.pill)
+        .disabled(!canSend)
+        .modifier(ConditionalCommandReturnShortcut(isEnabled: enableGenerateShortcut))
+        .animation(summaryAnimation, value: canSend)
+        .accessibilityLabel(isGenerating ? "加入队列继续生成" : "生成")
+        .accessibilityIdentifier(AccessibilityID.Generate.submitButton)
     }
 }
 
-struct GenerateControlActionButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
+private struct ConditionalCommandReturnShortcut: ViewModifier {
+    let isEnabled: Bool
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.92 : 1.0))
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.keyboardShortcut(.return, modifiers: .command)
+        } else {
+            content
+        }
     }
 }
 

@@ -95,39 +95,41 @@ struct MultiCharacterSheet: View {
                 }
 
                 Section("站位") {
-                    if draft.usesFreeformCoordinates {
-                        FreeformCharacterCanvasView(
-                            characters: Array(draft.characters.prefix(draft.maxCharacters)),
-                            selectedCharacterID: draft.selectedCharacterID,
-                            aspectRatio: canvasAspectRatio,
-                            isDisabled: draft.autoPositions,
-                            onSelect: { id in
-                                selectCharacter(id: id)
-                            },
-                            onMove: { id, x, y in
-                                draft.assignFreeformPosition(id: id, x: x, y: y)
-                            }
-                        )
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .opacity(draft.autoPositions ? 0.4 : 1.0)
-                    } else {
-                        VStack(spacing: 5) {
-                            ForEach(0..<5, id: \.self) { row in
-                                HStack(spacing: 5) {
-                                    ForEach(0..<5, id: \.self) { column in
-                                        gridCellButton(column: column, row: row)
+                    Toggle("自动站位", isOn: autoPositionsBinding)
+                        .accessibilityIdentifier(AccessibilityID.MultiCharacter.autoPositionsToggle)
+
+                    if !draft.autoPositions {
+                        if draft.usesFreeformCoordinates {
+                            FreeformCharacterCanvasView(
+                                characters: Array(draft.characters.prefix(draft.maxCharacters)),
+                                selectedCharacterID: draft.selectedCharacterID,
+                                aspectRatio: canvasAspectRatio,
+                                isDisabled: false,
+                                onSelect: { id in
+                                    selectCharacter(id: id)
+                                },
+                                onMove: { id, x, y in
+                                    draft.assignFreeformPosition(id: id, x: x, y: y)
+                                }
+                            )
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .transition(.opacity)
+                        } else {
+                            VStack(spacing: 5) {
+                                ForEach(0..<5, id: \.self) { row in
+                                    HStack(spacing: 5) {
+                                        ForEach(0..<5, id: \.self) { column in
+                                            gridCellButton(column: column, row: row)
+                                        }
                                     }
                                 }
                             }
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .transition(.opacity)
                         }
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .opacity(draft.autoPositions ? 0.4 : 1.0)
                     }
-
-                    Toggle("自动站位", isOn: autoPositionsBinding)
-                        .accessibilityIdentifier(AccessibilityID.MultiCharacter.autoPositionsToggle)
                 }
 
                 ForEach(Array(draft.characters.enumerated()), id: \.element.id) { index, character in
@@ -167,6 +169,7 @@ struct MultiCharacterSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成", action: commitChanges)
+                        .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier(AccessibilityID.MultiCharacter.doneButton)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -261,6 +264,18 @@ struct MultiCharacterSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(draft.autoPositions)
+        .accessibilityLabel(gridCellAccessibilityLabel(column: column, row: row))
+        .accessibilityValue(
+            occupantIndex.map { String(localized: "角色 \(($0 + 1).formatted())") }
+                ?? String(localized: "空位")
+        )
+        .accessibilityAddTraits(isSelectedOccupant ? .isSelected : [])
+    }
+
+    private func gridCellAccessibilityLabel(column: Int, row: Int) -> String {
+        let letters = ["A", "B", "C", "D", "E"]
+        let code = "\(letters[min(max(column, 0), 4)])\(row + 1)"
+        return String(localized: "网格 \(code)，第 \((row + 1).formatted()) 行第 \((column + 1).formatted()) 列")
     }
 
     @ViewBuilder
@@ -294,17 +309,17 @@ struct MultiCharacterSheet: View {
                                 Text("超出上限")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.orange)
-                                    .padding(.horizontal, 7)
+                                    .padding(.horizontal, 8)
                                     .frame(height: 22)
-                                    .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 6))
-                            } else {
+                                    .background(Color.orange.opacity(0.14), in: .capsule)
+                            } else if !draft.autoPositions {
                                 Text(posLabel)
                                     .font(.caption.weight(.medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 8)
                                     .frame(height: 22)
-                                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 6))
+                                    .background(Color(.tertiarySystemFill), in: .capsule)
                             }
                         }
                     }
@@ -313,41 +328,48 @@ struct MultiCharacterSheet: View {
                     Spacer()
 
                     if draft.characters.count > 1 {
-                        HStack(spacing: 2) {
-                            Button("上移角色", systemImage: AppSymbols.chevronUp) {
+                        Menu {
+                            Button("上移", systemImage: AppSymbols.chevronUp) {
                                 moveCharacter(id: characterID, by: -1)
                             }
-                            .labelStyle(.iconOnly)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .buttonStyle(.borderless)
                             .disabled(index == 0)
 
-                            Button("下移角色", systemImage: AppSymbols.chevronDown) {
+                            Button("下移", systemImage: AppSymbols.chevronDown) {
                                 moveCharacter(id: characterID, by: 1)
                             }
-                            .labelStyle(.iconOnly)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .buttonStyle(.borderless)
                             .disabled(index >= draft.characters.count - 1)
-                        }
-                    }
 
-                    FormAttachmentRemoveButton(accessibilityLabel: "删除角色") {
-                        removeCharacter(id: characterID)
+                            Divider()
+
+                            Button("删除角色", systemImage: AppSymbols.delete, role: .destructive) {
+                                removeCharacter(id: characterID)
+                            }
+                        } label: {
+                            Image(systemName: AppSymbols.more)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(.secondaryLabel))
+                                .frame(width: 28, height: 28)
+                                .background(Color(.tertiarySystemFill), in: .circle)
+                                .contentShape(Circle().inset(by: -8))
+                        }
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle().inset(by: -8))
+                        .menuOrder(.fixed)
+                        .accessibilityLabel("更多角色操作")
+                    } else {
+                        FormAttachmentRemoveButton(accessibilityLabel: "删除角色") {
+                            removeCharacter(id: characterID)
+                        }
                     }
                 }
 
-                TextField("角色提示词", text: $draft.characters[itemIndex].prompt, axis: .vertical)
+                TextField("角色提示词", text: characterPromptBinding(for: characterID), axis: .vertical)
                     .lineLimit(2...6)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .positive(characterID))
 
-                TextField("负向提示词（可选）", text: $draft.characters[itemIndex].negativePrompt, axis: .vertical)
+                TextField("负向提示词", text: characterNegativePromptBinding(for: characterID), axis: .vertical)
                     .font(.subheadline)
                     .lineLimit(1...4)
                     .textInputAutocapitalization(.never)
@@ -356,6 +378,40 @@ struct MultiCharacterSheet: View {
             }
             .opacity(isOverLimit ? 0.58 : 1.0)
         }
+    }
+
+    private func characterPromptBinding(for characterID: UUID) -> Binding<String> {
+        Binding(
+            get: {
+                guard let idx = draft.characters.firstIndex(where: { $0.id == characterID }) else {
+                    return ""
+                }
+                return draft.characters[idx].prompt
+            },
+            set: { newValue in
+                guard let idx = draft.characters.firstIndex(where: { $0.id == characterID }) else {
+                    return
+                }
+                draft.characters[idx].prompt = newValue
+            }
+        )
+    }
+
+    private func characterNegativePromptBinding(for characterID: UUID) -> Binding<String> {
+        Binding(
+            get: {
+                guard let idx = draft.characters.firstIndex(where: { $0.id == characterID }) else {
+                    return ""
+                }
+                return draft.characters[idx].negativePrompt
+            },
+            set: { newValue in
+                guard let idx = draft.characters.firstIndex(where: { $0.id == characterID }) else {
+                    return
+                }
+                draft.characters[idx].negativePrompt = newValue
+            }
+        )
     }
 
     private func scheduleFocusedSuggestions() {
@@ -477,120 +533,6 @@ struct MultiCharacterSheet: View {
         model.params.characterPrompts = cleaned
         model.params.autoCharacterPositions = draft.autoPositions
         dismiss()
-    }
-}
-
-/// V5 自由归一化坐标拖拽画布：严格按当前生成画幅比例绘制，支持直接拖拽任意角色编号圆点或轻点画布精确定位。
-private struct FreeformCharacterCanvasView: View {
-    let characters: [CharacterPrompt]
-    let selectedCharacterID: UUID?
-    let aspectRatio: Double
-    let isDisabled: Bool
-    let onSelect: (UUID) -> Void
-    let onMove: (UUID, Double, Double) -> Void
-
-    private static let coordinateSpaceName = "freeform-character-canvas"
-
-    var body: some View {
-        let safeAspect = min(max(aspectRatio, 0.4), 2.5)
-        GeometryReader { proxy in
-            let size = proxy.size
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(.tertiarySystemFill))
-                    .contentShape(.rect(cornerRadius: 14, style: .continuous))
-                    .gesture(
-                        SpatialTapGesture()
-                            .onEnded { value in
-                                guard !isDisabled, size.width > 0, size.height > 0 else { return }
-                                let targetID = selectedCharacterID ?? characters.first?.id
-                                guard let targetID else { return }
-                                let normalizedX = Double(value.location.x / size.width)
-                                let normalizedY = Double(value.location.y / size.height)
-                                onMove(targetID, normalizedX, normalizedY)
-                            }
-                    )
-
-                Canvas { context, canvasSize in
-                    var grid = Path()
-                    for step in [1.0 / 3.0, 2.0 / 3.0] {
-                        let x = canvasSize.width * step
-                        let y = canvasSize.height * step
-                        grid.move(to: CGPoint(x: x, y: 0))
-                        grid.addLine(to: CGPoint(x: x, y: canvasSize.height))
-                        grid.move(to: CGPoint(x: 0, y: y))
-                        grid.addLine(to: CGPoint(x: canvasSize.width, y: y))
-                    }
-                    context.stroke(grid, with: .color(Color(.separator).opacity(0.42)), lineWidth: 0.5)
-                }
-                .allowsHitTesting(false)
-
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color(.separator).opacity(0.55), lineWidth: 1)
-                    .allowsHitTesting(false)
-
-                ForEach(Array(characters.enumerated()), id: \.element.id) { index, character in
-                    let isSelected = character.id == selectedCharacterID
-                    let point = CGPoint(
-                        x: size.width * character.center.x,
-                        y: size.height * character.center.y
-                    )
-                    characterMarker(index: index, isSelected: isSelected)
-                        .position(point)
-                        .zIndex(isSelected ? 10 : Double(index))
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
-                                .onChanged { value in
-                                    guard !isDisabled, size.width > 0, size.height > 0 else { return }
-                                    let distance = hypot(value.translation.width, value.translation.height)
-                                    if !isSelected && distance < 4 {
-                                        onSelect(character.id)
-                                        return
-                                    }
-                                    let normalizedX = Double(value.location.x / size.width)
-                                    let normalizedY = Double(value.location.y / size.height)
-                                    onMove(character.id, normalizedX, normalizedY)
-                                }
-                                .onEnded { value in
-                                    guard !isDisabled else { return }
-                                    let distance = hypot(value.translation.width, value.translation.height)
-                                    if distance < 4 {
-                                        onSelect(character.id)
-                                    }
-                                }
-                        )
-                        .accessibilityLabel(
-                            "角色 \((index + 1).formatted()) 位置 \(MultiCharacterDraft.freeformCode(for: character.center))"
-                        )
-                }
-            }
-            .coordinateSpace(name: Self.coordinateSpaceName)
-            .allowsHitTesting(!isDisabled)
-        }
-        .aspectRatio(safeAspect, contentMode: .fit)
-        .frame(maxWidth: .infinity, maxHeight: 232)
-    }
-
-    private func characterMarker(index: Int, isSelected: Bool) -> some View {
-        Text((index + 1).formatted())
-            .font(.caption.bold())
-            .monospacedDigit()
-            .foregroundStyle(isSelected ? .white : .primary)
-            .frame(width: 28, height: 28)
-            .background(
-                isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground),
-                in: .circle
-            )
-            .overlay {
-                Circle()
-                    .strokeBorder(
-                        isSelected ? Color.white.opacity(0.9) : Color(.separator),
-                        lineWidth: isSelected ? 1.5 : 1
-                    )
-            }
-            .shadow(color: .black.opacity(isSelected ? 0.22 : 0.12), radius: isSelected ? 4 : 2, y: 1)
-            .frame(width: 40, height: 40)
-            .contentShape(.circle)
     }
 }
 

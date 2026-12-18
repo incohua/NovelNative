@@ -17,7 +17,11 @@ struct DataImageView: View {
             placeholderView
         } else {
             let fingerprint = Self.fingerprint(for: data)
-            let request = Self.makeRequest(data: data, maxPixelSize: maxPixelSize)
+            let request = Self.makeRequest(
+                data: data,
+                maxPixelSize: maxPixelSize,
+                precomputedFingerprint: fingerprint
+            )
             if let cached = GalleryImagePipeline.shared.cache[request] {
                 renderedImage(cached.image, cacheKey: fingerprint)
             } else {
@@ -39,15 +43,12 @@ struct DataImageView: View {
 
     @ViewBuilder
     private func renderedImage(_ uiImage: UIImage, cacheKey: String) -> some View {
-        let hasAlpha =
-            showsTransparencyCheckerboard
-            && ImageTransparencyDetector.hasMeaningfulTransparency(in: uiImage, cacheKey: cacheKey)
         Image(uiImage: uiImage)
             .resizable()
             .aspectRatio(contentMode: contentMode)
             .background {
-                if hasAlpha {
-                    TransparencyCheckerboardView()
+                if showsTransparencyCheckerboard {
+                    AsyncTransparencyCheckerboardBackdrop(image: uiImage, cacheKey: cacheKey)
                 }
             }
     }
@@ -65,11 +66,13 @@ struct DataImageView: View {
     /// 构造带统一采样指纹与 ImageIO 降采样约束的 Nuke 内存请求（供 `DataImageView` 与 `ZoomableImageView` 共用，避免双份解码）。
     static func makeRequest(
         data: Data,
-        maxPixelSize: Int? = GalleryImagePipeline.defaultFullImageMaxPixelSize
+        maxPixelSize: Int? = GalleryImagePipeline.defaultFullImageMaxPixelSize,
+        precomputedFingerprint: String? = nil
     ) -> ImageRequest {
         let payload = data
+        let resolvedID = precomputedFingerprint ?? Self.fingerprint(for: payload)
         var request = ImageRequest(
-            id: Self.fingerprint(for: payload),
+            id: resolvedID,
             data: { payload },
             options: [.disableDiskCache]
         )
@@ -80,7 +83,7 @@ struct DataImageView: View {
         return request
     }
 
-    static func fingerprint(for data: Data) -> String {
+    nonisolated static func fingerprint(for data: Data) -> String {
         let count = data.count
         var hasher = Hasher()
         hasher.combine(count)
@@ -136,6 +139,51 @@ struct DataImageView: View {
             return (height, width)
         }
         return (width, height)
+    }
+}
+
+/// 异步透明棋盘格底纹：命中 O(1) 缓存或无 alpha 通道时零任务直出，未命中时后台采样避免阻塞主线程。
+struct AsyncTransparencyCheckerboardBackdrop: View {
+    let image: UIImage
+    let cacheKey: String
+
+    @State private var detectedTransparency: Bool?
+
+    private var hasCachedOrSkippedAlpha: Bool? {
+        guard let cgImage = image.cgImage else { return false }
+        switch cgImage.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        default:
+            return ImageTransparencyDetector.cachedTransparency(for: cacheKey)
+        }
+    }
+
+    var body: some View {
+        let shouldShow = hasCachedOrSkippedAlpha ?? detectedTransparency ?? false
+        Group {
+            if shouldShow {
+                TransparencyCheckerboardView()
+            } else {
+                Color.clear
+            }
+        }
+        .task(id: cacheKey) {
+            if let fast = hasCachedOrSkippedAlpha {
+                detectedTransparency = fast
+                return
+            }
+            guard let cgImage = image.cgImage else {
+                detectedTransparency = false
+                return
+            }
+            let result = await ImageTransparencyDetector.detectMeaningfulTransparency(
+                in: cgImage,
+                cacheKey: cacheKey
+            )
+            guard !Task.isCancelled else { return }
+            detectedTransparency = result
+        }
     }
 }
 

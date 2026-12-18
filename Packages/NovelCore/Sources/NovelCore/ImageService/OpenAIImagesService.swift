@@ -154,26 +154,21 @@ public struct OpenAIImagesService: ImageService {
         let (width, height) = params.resolution.dimensions
         let effectiveSteps = isV5Medium ? 14 : params.steps
         let effectiveSampler = isV5Medium ? ImageSampler.eulerAncestral : params.sampler
-        let effectiveUC = isV5Medium ? UndesiredContentPreset.heavy : params.ucPreset
 
-        var composedPrompt = PromptTagParser.strippingDisabledTags(from: params.basePrompt(for: params.model))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedQuality = params.qualityTagPreset.resolved(for: params.model)
-        if let quality = UndesiredContentPreset.qualityTags(for: params.model, preset: resolvedQuality) {
-            composedPrompt = composedPrompt.isEmpty ? quality : "\(composedPrompt), \(quality)"
-        }
-
-        let baseNegative =
-            isV5Medium
-            ? ""
-            : PromptTagParser.strippingDisabledTags(from: params.negativePrompt)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        let composedNegative: String
-        if let prefix = effectiveUC.promptPrefix(for: params.model) {
-            composedNegative = baseNegative.isEmpty ? prefix : "\(prefix), \(baseNegative)"
-        } else {
-            composedNegative = baseNegative
-        }
+        let enabledCharacters = Array(
+            params.characterPrompts
+                .filter(\.isEnabled)
+                .prefix(params.model.maxCharacterCount)
+        )
+        let composedPrompt = ImageGenerationRequest.composeEffectivePositivePrompt(
+            for: params,
+            effectiveModel: params.model,
+            enabledCharacters: enabledCharacters
+        )
+        let composedNegative = ImageGenerationRequest.composeEffectiveNegativePrompt(
+            for: params,
+            effectiveModel: params.model
+        )
 
         return WireRequest(
             model: params.model.rawIdentifier,

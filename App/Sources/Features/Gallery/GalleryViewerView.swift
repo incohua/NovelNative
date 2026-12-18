@@ -8,6 +8,7 @@ struct GalleryViewerView: View {
     @Bindable var model: GalleryModel
     let sessionState: GalleryViewerSessionState
     let onApplySameStyle: (GalleryRecord) -> Void
+    var onReplicateStyle: ((GalleryRecord, Bool) -> Void)? = nil
     let onDismiss: ((() -> Void)?) -> Void
     var onChromeVisibilityChanged: (Bool, Bool) -> Void = { _, _ in }
 
@@ -16,7 +17,9 @@ struct GalleryViewerView: View {
     @State private var activeMetadataRecord: GalleryRecord?
     @State private var activeTagEditorID: UUID?
     @State private var pendingAfterMetadataDismiss: (() -> Void)?
+    @State private var deferredModalTask: Task<Void, Never>?
     @State private var deleteFeedbackCount = 0
+    @State private var keyboardNavigationVersion = 0
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -63,6 +66,7 @@ struct GalleryViewerView: View {
                 GalleryViewerPagingView(
                     items: model.filteredItems,
                     structureVersion: model.gridStructureVersion,
+                    navigationVersion: keyboardNavigationVersion,
                     imageFiles: model.imageFiles,
                     sessionState: sessionState,
                     onSingleTap: toggleChrome,
@@ -71,28 +75,52 @@ struct GalleryViewerView: View {
                 .ignoresSafeArea()
             }
         }
+        .background {
+            if !hasBlockingChildModal {
+                keyboardShortcutsLayer
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
         .scrollEdgeEffectHidden(true, for: .all)
         .overlay(alignment: .bottom) {
-            GalleryViewerBottomChromeOverlay(
-                model: model,
-                sessionState: sessionState,
-                isChromeVisible: isChromeVisible,
-                isMetadataActive: isRegularLayout && isInspectorPresented,
-                reduceMotion: reduceMotion,
-                onEditTags: { id in
-                    activeTagEditorID = id
-                },
-                onShowMetadata: { record in
-                    handleMetadataButtonTap(for: record)
-                },
-                onApplySameStyle: { record in
-                    dismissAndRun { onApplySameStyle(record) }
-                },
-                onConfirmDelete: deleteCurrentItem
-            )
+            ZStack(alignment: .bottom) {
+                GalleryViewerBottomChromeOverlay(
+                    model: model,
+                    sessionState: sessionState,
+                    isChromeVisible: isChromeVisible,
+                    isMetadataActive: isRegularLayout && isInspectorPresented,
+                    reduceMotion: reduceMotion,
+                    onEditTags: { id in
+                        activeTagEditorID = id
+                    },
+                    onShowMetadata: { record in
+                        handleMetadataButtonTap(for: record)
+                    },
+                    onApplySameStyle: { record in
+                        dismissAndRun { onApplySameStyle(record) }
+                    },
+                    onConfirmDelete: deleteCurrentItem
+                )
+
+                if let pendingDeletion = model.pendingDeletion {
+                    UndoToastBanner(
+                        message: pendingDeletion.bannerMessage,
+                        undoAccessibilityIdentifier: AccessibilityID.Gallery.undoDeleteButton,
+                        onUndo: undoDeletionInViewer,
+                        onDismiss: {
+                            withAnimation(chromeAnimation) {
+                                model.commitPendingDeletion()
+                            }
+                        }
+                    )
+                    .environment(\.colorScheme, .dark)
+                    // 隐藏底栏时撤销条平滑贴近底部安全区，不再悬空在已隐去的底栏上方
+                    .padding(.bottom, isChromeVisible ? 68 : 14)
+                }
+            }
             .animation(chromeAnimation, value: isChromeVisible)
+            .animation(chromeAnimation, value: model.pendingDeletion?.id)
         }
         .inspector(isPresented: isInspectorPresentedBinding) {
             GalleryViewerInspectorPanel(
@@ -100,6 +128,19 @@ struct GalleryViewerView: View {
                 sessionState: sessionState,
                 onApplySameStyle: { selected in
                     dismissAndRun { onApplySameStyle(selected) }
+                },
+                onReplicateStyle: onReplicateStyle.map { handler in
+                    { selected, includeArtistTags in
+                        dismissAndRun { handler(selected, includeArtistTags) }
+                    }
+                },
+                onFilterByRecipe: { recipe in
+                    withAnimation(inspectorAnimation) {
+                        isInspectorPresented = false
+                    }
+                    dismissAndRun {
+                        model.selectRecipeFilter(recipe)
+                    }
                 },
                 onEditTags: { recordID in
                     activeTagEditorID = recordID
@@ -155,16 +196,38 @@ struct GalleryViewerView: View {
             onDismiss: {
                 guard let action = pendingAfterMetadataDismiss else { return }
                 pendingAfterMetadataDismiss = nil
-                action()
+                deferredModalTask?.cancel()
+                deferredModalTask = ModalPresentationCoordinator.scheduleAfterDismissal {
+                    action()
+                    deferredModalTask = nil
+                }
             }
         ) { record in
             let liveRecord = model.record(for: record.id) ?? record
+            let snapshot = model.decodedSnapshot(for: liveRecord)
             GalleryMetadataSheet(
                 record: liveRecord,
-                snapshot: model.decodedSnapshot(for: liveRecord),
+                snapshot: snapshot,
+                recipeAttribution: model.effectiveRecipeAttribution(for: liveRecord, snapshot: snapshot),
                 onApplySameStyle: { selected in
                     pendingAfterMetadataDismiss = {
                         dismissAndRun { onApplySameStyle(selected) }
+                    }
+                    activeMetadataRecord = nil
+                },
+                onReplicateStyle: onReplicateStyle.map { handler in
+                    { selected, includeArtistTags in
+                        pendingAfterMetadataDismiss = {
+                            dismissAndRun { handler(selected, includeArtistTags) }
+                        }
+                        activeMetadataRecord = nil
+                    }
+                },
+                onFilterByRecipe: { recipe in
+                    pendingAfterMetadataDismiss = {
+                        dismissAndRun {
+                            model.selectRecipeFilter(recipe)
+                        }
                     }
                     activeMetadataRecord = nil
                 },
@@ -202,6 +265,10 @@ struct GalleryViewerView: View {
             if let message = model.errorMessage {
                 Text(message)
             }
+        }
+        .onDisappear {
+            deferredModalTask?.cancel()
+            deferredModalTask = nil
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: deleteFeedbackCount)
     }
@@ -261,6 +328,45 @@ struct GalleryViewerView: View {
         }
     }
 
+    private var hasBlockingChildModal: Bool {
+        activeMetadataRecord != nil || activeTagEditorID != nil || model.errorMessage != nil
+    }
+
+    private var keyboardShortcutsLayer: some View {
+        ZStack {
+            Button("上一张") {
+                stepViewerPage(by: -1)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [])
+
+            Button("下一张") {
+                stepViewerPage(by: 1)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [])
+
+            Button("关闭预览", action: closeViewer)
+                .keyboardShortcut(.cancelAction)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func stepViewerPage(by delta: Int) {
+        let items = model.filteredItems
+        guard items.count > 1 else { return }
+        let activeID = sessionState.currentRecordID ?? sessionState.zoomTargetRecordID
+        let currentIndex = activeID.flatMap { id in items.firstIndex(where: { $0.id == id }) } ?? 0
+        let targetIndex = currentIndex + delta
+        guard items.indices.contains(targetIndex) else { return }
+        let targetID = items[targetIndex].id
+        sessionState.isZoomed = false
+        sessionState.zoomTargetRecordID = targetID
+        sessionState.currentRecordID = targetID
+        keyboardNavigationVersion &+= 1
+    }
+
     private func closeViewer() {
         onDismiss(nil)
     }
@@ -280,7 +386,7 @@ struct GalleryViewerView: View {
                 reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28, extraBounce: 0)
             dismissAndRun {
                 withAnimation(deleteAnimation) {
-                    model.deleteRecords(ids: [item.id])
+                    model.deleteRecordsWithUndo(ids: [item.id])
                 }
             }
         } else {
@@ -293,7 +399,17 @@ struct GalleryViewerView: View {
             sessionState.isZoomed = false
             sessionState.zoomTargetRecordID = nextID
             sessionState.currentRecordID = nextID
-            model.deleteRecords(ids: [item.id])
+            model.deleteRecordsWithUndo(ids: [item.id])
+        }
+    }
+
+    private func undoDeletionInViewer() {
+        withAnimation(chromeAnimation) {
+            if let restoredID = model.undoPendingDeletion() {
+                sessionState.isZoomed = false
+                sessionState.zoomTargetRecordID = restoredID
+                sessionState.currentRecordID = restoredID
+            }
         }
     }
 }
@@ -370,6 +486,8 @@ private struct GalleryViewerInspectorPanel: View {
     let model: GalleryModel
     let sessionState: GalleryViewerSessionState
     let onApplySameStyle: (GalleryRecord) -> Void
+    var onReplicateStyle: ((GalleryRecord, Bool) -> Void)? = nil
+    var onFilterByRecipe: ((GalleryRecipeFilter) -> Void)? = nil
     let onEditTags: (UUID) -> Void
     let onRemoveTag: (UUID, String) -> Void
     let onClose: () -> Void
@@ -390,11 +508,15 @@ private struct GalleryViewerInspectorPanel: View {
     var body: some View {
         NavigationStack {
             if let record = currentRecord {
+                let snapshot = model.decodedSnapshot(for: record)
                 GalleryMetadataSheet(
                     record: record,
-                    snapshot: model.decodedSnapshot(for: record),
+                    snapshot: snapshot,
                     presentationMode: .embedded,
+                    recipeAttribution: model.effectiveRecipeAttribution(for: record, snapshot: snapshot),
                     onApplySameStyle: onApplySameStyle,
+                    onReplicateStyle: onReplicateStyle,
+                    onFilterByRecipe: onFilterByRecipe,
                     onEditTags: {
                         onEditTags(record.id)
                     },

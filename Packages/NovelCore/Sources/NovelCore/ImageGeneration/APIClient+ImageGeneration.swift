@@ -36,26 +36,47 @@ extension APIClient {
             throw .invalidResponse
         }
 
-        let chunkStream = try await sendStream(
-            "ai/generate-image-stream",
-            method: "POST",
-            body: body,
-            contentType: "application/json",
-            accept: "text/event-stream"
-        )
+        let firstFrameInterval = PerformanceSignposter.beginSSEFirstFrame()
+        let chunkStream: AsyncThrowingStream<Data, any Error>
+        do {
+            chunkStream = try await sendStream(
+                "ai/generate-image-stream",
+                method: "POST",
+                body: body,
+                contentType: "application/json",
+                accept: "text/event-stream"
+            )
+        } catch {
+            PerformanceSignposter.endSSEFirstFrame(firstFrameInterval, receivedFrame: false)
+            throw error
+        }
 
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let parser = SSELineParser()
+                var didEmitFirstFrame = false
+                defer {
+                    if !didEmitFirstFrame {
+                        PerformanceSignposter.endSSEFirstFrame(firstFrameInterval, receivedFrame: false)
+                    }
+                }
                 do {
                     for try await chunk in chunkStream {
                         let events = try await parser.append(chunk)
                         for event in events {
+                            if !didEmitFirstFrame {
+                                didEmitFirstFrame = true
+                                PerformanceSignposter.endSSEFirstFrame(firstFrameInterval, receivedFrame: true)
+                            }
                             continuation.yield(event)
                         }
                     }
                     let trailing = try await parser.finish()
                     for event in trailing {
+                        if !didEmitFirstFrame {
+                            didEmitFirstFrame = true
+                            PerformanceSignposter.endSSEFirstFrame(firstFrameInterval, receivedFrame: true)
+                        }
                         continuation.yield(event)
                     }
                     continuation.finish()

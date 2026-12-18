@@ -8,48 +8,67 @@ nonisolated struct InpaintMaskState: Equatable, Sendable {
     private(set) var strokes: [MaskStroke] = []
     private(set) var redoStrokes: [MaskStroke] = []
     /// 是否反选蒙版（开启后未涂抹区域重绘，已涂抹区域保留）。
-    var isInverted = false
+    var isInverted = false {
+        didSet {
+            if isInverted != oldValue {
+                recomputeHasPaintedRegion()
+            }
+        }
+    }
+    /// 增量缓存是否存在有效重绘区域，避免 SwiftUI `body` 每帧主线程同步光栅化 64×64 位图。
+    private var cachedHasPaintedRegion = false
 
     var canUndo: Bool { !strokes.isEmpty }
     var canRedo: Bool { !redoStrokes.isEmpty }
 
     var hasPaintedRegion: Bool {
-        if isInverted {
-            return true
-        }
-        guard strokes.contains(where: { !$0.isEraser && !$0.points.isEmpty }) else {
-            return false
-        }
-        guard strokes.contains(where: \.isEraser) else {
-            return true
-        }
-        return hasNonZeroMaskPixel()
+        cachedHasPaintedRegion
     }
 
     mutating func appendStroke(_ stroke: MaskStroke) {
         guard !stroke.points.isEmpty else { return }
         strokes.append(stroke)
         redoStrokes.removeAll()
+        recomputeHasPaintedRegion()
     }
 
     mutating func undo() {
         guard let last = strokes.popLast() else { return }
         redoStrokes.append(last)
+        recomputeHasPaintedRegion()
     }
 
     mutating func redo() {
         guard let restored = redoStrokes.popLast() else { return }
         strokes.append(restored)
+        recomputeHasPaintedRegion()
     }
 
     mutating func clear() {
         strokes.removeAll()
         redoStrokes.removeAll()
         isInverted = false
+        cachedHasPaintedRegion = false
     }
 
     mutating func toggleInverted() {
         isInverted.toggle()
+    }
+
+    private mutating func recomputeHasPaintedRegion() {
+        if isInverted {
+            cachedHasPaintedRegion = true
+            return
+        }
+        guard strokes.contains(where: { !$0.isEraser && !$0.points.isEmpty }) else {
+            cachedHasPaintedRegion = false
+            return
+        }
+        guard strokes.contains(where: \.isEraser) else {
+            cachedHasPaintedRegion = true
+            return
+        }
+        cachedHasPaintedRegion = hasNonZeroMaskPixel()
     }
 
     /// 在并发后台线程离屏渲染黑白蒙版 PNG，避免点击「完成」时阻塞主线程。

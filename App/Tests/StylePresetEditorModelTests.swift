@@ -36,7 +36,7 @@ struct StylePresetEditorModelTests {
         #expect(model.negativeTagDraft.isEmpty)
 
         #expect(model.formatPrompt(for: .positive))
-        #expect(model.draft.positivePrompt == "neon glow, painterly")
+        #expect(model.draft.positivePrompt == "painterly, neon glow")
     }
 
     @Test("标签联想防抖命中本地词库并在应用联想词后写回对应提示词")

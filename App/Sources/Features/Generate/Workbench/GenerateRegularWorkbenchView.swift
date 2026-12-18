@@ -15,7 +15,7 @@ struct GenerateRegularWorkbenchView: View {
     @Binding var activePanel: GenerateWorkbenchPanel
     @Binding var parametersFocusSeedTrigger: UUID?
     @Binding var parametersScrollCustomTrigger: UUID?
-    var focus: FocusState<PromptEditorField?>.Binding
+    @Binding var focus: PromptEditorField?
     let onTriggerMetadataImport: (MetadataImportSource) -> Void
     var onTriggerImg2Prompt: ((MetadataImportSource) -> Void)? = nil
     let onPasteFromClipboard: () -> Void
@@ -35,7 +35,14 @@ struct GenerateRegularWorkbenchView: View {
     }
 
     private var showsRegularKeyboardAccessory: Bool {
-        focus.wrappedValue != nil && (model.promptEditorMode == .text || focus.wrappedValue == .draft)
+        focus != nil && (model.promptEditorMode == .text || focus == .draft)
+    }
+
+    private var canTriggerRegularGeneration: Bool {
+        let hasPendingPositiveDraft =
+            model.activePromptSegment == .positive
+            && !model.tagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return model.canStartGeneration || hasPendingPositiveDraft
     }
 
     var body: some View {
@@ -44,6 +51,7 @@ struct GenerateRegularWorkbenchView: View {
                 switch activePanel {
                 case .prompt:
                     regularPromptPanel
+                        .transition(.opacity)
                 case .parameters:
                     GenerateParametersSheet(
                         model: model,
@@ -52,14 +60,17 @@ struct GenerateRegularWorkbenchView: View {
                         scrollCustomTrigger: $parametersScrollCustomTrigger,
                         resetTrigger: $parametersResetTrigger
                     )
+                    .transition(.opacity)
                 case .stylePresets:
                     StylePresetPickerSheet(
                         model: model,
                         presentationMode: .embedded,
                         createPresetTrigger: $stylePresetCreateTrigger
                     )
+                    .transition(.opacity)
                 }
             }
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion, duration: 0.2), value: activePanel)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
@@ -91,39 +102,62 @@ struct GenerateRegularWorkbenchView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 8) {
-                    if model.hasAnyFloatingAttachment {
-                        GenerateAttachmentRailView(
+                // 统一单层底部安全区：iPad 弹出软键盘联想条时无缝替换为联想条，避免两层 safeAreaInset 叠加挤压编辑区
+                Group {
+                    if activePanel == .prompt && showsRegularKeyboardAccessory {
+                        GenerateKeyboardAccessoryView(
                             model: model,
-                            horizontalPadding: 12,
-                            onOpenStylePresets: { onOpenWorkbenchPanel(.stylePresets) },
-                            onOpenSeedEditor: onOpenSeedEditor
+                            maxExpandedHeight: 180
                         )
+                        .background {
+                            Button("开始生成", action: onTriggerGeneration)
+                                .keyboardShortcut(.return, modifiers: .command)
+                                .disabled(!canTriggerRegularGeneration)
+                                .frame(width: 0, height: 0)
+                                .opacity(0)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                         .transition(.opacity)
-                    }
+                    } else {
+                        VStack(spacing: 8) {
+                            if model.hasAnyFloatingAttachment {
+                                GenerateAttachmentRailView(
+                                    model: model,
+                                    horizontalPadding: 12,
+                                    onOpenStylePresets: { onOpenWorkbenchPanel(.stylePresets) },
+                                    onOpenParameters: { onOpenWorkbenchPanel(.parameters) },
+                                    onOpenSeedEditor: onOpenSeedEditor
+                                )
+                                .transition(.opacity)
+                            }
 
-                    GenerateControlBarView(
-                        model: model,
-                        showsPanelShortcuts: false,
-                        onTriggerMetadataImport: onTriggerMetadataImport,
-                        onTriggerImg2Prompt: onTriggerImg2Prompt,
-                        onOpenStylePresets: { onOpenWorkbenchPanel(.stylePresets) },
-                        onOpenParameters: { onOpenWorkbenchPanel(.parameters) },
-                        onOpenCustomResolution: onOpenCustomResolution,
-                        onBeforeGenerate: onPrepareForGeneration
-                    )
-                    .padding(.horizontal, 12)
-                }
-                .padding(.top, model.hasAnyFloatingAttachment ? 8 : 10)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity)
-                .background(Color(.systemGroupedBackground))
-                .overlay(alignment: .top) {
-                    if activePanel != .prompt {
-                        Divider()
+                            GenerateControlBarView(
+                                model: model,
+                                showsPanelShortcuts: false,
+                                onTriggerMetadataImport: onTriggerMetadataImport,
+                                onTriggerImg2Prompt: onTriggerImg2Prompt,
+                                onOpenStylePresets: { onOpenWorkbenchPanel(.stylePresets) },
+                                onOpenParameters: { onOpenWorkbenchPanel(.parameters) },
+                                onOpenCustomResolution: onOpenCustomResolution,
+                                onBeforeGenerate: onPrepareForGeneration
+                            )
+                            .padding(.horizontal, 12)
+                        }
+                        .padding(.top, model.hasAnyFloatingAttachment ? 8 : 10)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(.systemGroupedBackground))
+                        .overlay(alignment: .top) {
+                            if activePanel != .prompt {
+                                Divider()
+                            }
+                        }
+                        .transition(.opacity)
                     }
                 }
                 .animation(subtleControlAnimation, value: model.hasAnyFloatingAttachment)
+                .animation(subtleControlAnimation, value: showsRegularKeyboardAccessory)
             }
         }
     }
@@ -139,12 +173,12 @@ struct GenerateRegularWorkbenchView: View {
 
                 GeneratePromptEditorView(
                     model: model,
-                    focus: focus,
+                    focus: $focus,
                     showsTrailingSubmitButton: false,
                     autoFocusOnAppear: false,
                     onPasteFromClipboard: onPasteFromClipboard,
                     onRequestImg2Prompt: onRequestImg2Prompt,
-                    onFinish: { focus.wrappedValue = nil },
+                    onFinish: { focus = nil },
                     onSend: onTriggerGeneration
                 )
             }
@@ -156,15 +190,6 @@ struct GenerateRegularWorkbenchView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsRegularKeyboardAccessory {
-                GenerateKeyboardAccessoryView(
-                    model: model,
-                    maxExpandedHeight: 180
-                )
-                .transition(.opacity.animation(.easeOut(duration: 0.1)))
-            }
-        }
     }
 }
 
@@ -174,7 +199,7 @@ struct GenerateRegularWorkbenchView: View {
         @State private var activePanel: GenerateWorkbenchPanel = .prompt
         @State private var seedTrigger: UUID?
         @State private var customTrigger: UUID?
-        @FocusState private var focus: PromptEditorField?
+        @State private var focus: PromptEditorField?
 
         var body: some View {
             GenerateRegularWorkbenchView(

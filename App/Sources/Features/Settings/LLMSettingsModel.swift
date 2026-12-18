@@ -19,12 +19,7 @@ final class LLMSettingsModel {
     var activeDraft: LLMProfileDraft? {
         didSet {
             if activeDraft?.id != oldValue?.id {
-                activeTestID = nil
-                fetchModelsGeneration += 1
-                isFetchingModels = false
-                connectionTestResult = .idle
-                fetchedModels = []
-                errorMessage = nil
+                resetEditorSessionState()
             }
         }
     }
@@ -170,17 +165,22 @@ final class LLMSettingsModel {
         onConfigurationChanged?()
     }
 
-    func presentAddProfile() {
-        errorMessage = nil
+    private func resetEditorSessionState() {
+        activeTestID = nil
+        fetchModelsGeneration += 1
+        isFetchingModels = false
         connectionTestResult = .idle
         fetchedModels = []
+        errorMessage = nil
+    }
+
+    func presentAddProfile() {
+        resetEditorSessionState()
         activeDraft = .newProfile()
     }
 
     func presentEditor(for profile: LLMProfile) {
-        errorMessage = nil
-        connectionTestResult = .idle
-        fetchedModels = []
+        resetEditorSessionState()
         let savedKey = (try? credentials.token(for: profile.id)) ?? ""
         activeDraft = .existing(profile, apiKey: savedKey)
     }

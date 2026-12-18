@@ -46,30 +46,34 @@ struct Img2PromptSheet: View {
         context.origin != .recipeEditor
     }
 
+    private var phaseTransitionKey: Int {
+        switch model.phase {
+        case .idle: 0
+        case .preparingImage: 1
+        case .analyzing: 2
+        case .calibrating: 3
+        case .failed: 4
+        case .ready: 5
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    compactHeader
-
-                    Divider()
-
-                    phaseContent
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+            Form {
+                compactHeaderSection
+                phaseSection
             }
-            .scrollIndicators(.hidden)
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: phaseTransitionKey)
             .navigationTitle("看图反推")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
+                    Button("关闭") {
                         model.cancel()
                         dismiss()
                     }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarTrailing) {
                     if model.isRunning {
                         ProgressView()
                             .controlSize(.small)
@@ -83,9 +87,17 @@ struct Img2PromptSheet: View {
                 }
             }
             .safeAreaBar(edge: .bottom) {
-                if case .ready = model.phase {
-                    bottomActionBar
+                Group {
+                    if case .ready = model.phase {
+                        bottomActionBar
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .bottom).combined(with: .opacity)
+                            )
+                    }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: phaseTransitionKey == 5)
             }
         }
         .presentationSizing(.form)
@@ -115,282 +127,245 @@ struct Img2PromptSheet: View {
         .sensoryFeedback(.error, trigger: analysisErrorCount)
     }
 
-    // MARK: - Compact Header
+    // MARK: - Header & Selectors
 
-    private var compactHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            DataImageView(
-                data: model.displayThumbnailData,
-                contentMode: .fill,
-                maxPixelSize: 240
-            )
-            .frame(
-                width: FormAttachmentMetrics.thumbnailWidth,
-                height: FormAttachmentMetrics.thumbnailHeight
-            )
-            .clipShape(
-                .rect(
-                    cornerRadius: FormAttachmentMetrics.thumbnailCornerRadius,
-                    style: .continuous
+    private var compactHeaderSection: some View {
+        Section {
+            HStack(alignment: .center, spacing: 12) {
+                DataImageView(
+                    data: model.displayThumbnailData,
+                    contentMode: .fill,
+                    maxPixelSize: 240
                 )
-            )
-
-            VStack(alignment: .leading, spacing: 8) {
-                templateSelectorMenu
-                modelSelectorControl
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var templateSelectorMenu: some View {
-        Menu {
-            Section {
-                Button {
-                    model.selectPreset(nil)
-                } label: {
-                    selectorRowLabel(
-                        title: String(localized: "默认 Danbooru"),
-                        isSelected: model.selectedPresetID == nil
+                .frame(
+                    width: FormAttachmentMetrics.thumbnailWidth,
+                    height: FormAttachmentMetrics.thumbnailHeight
+                )
+                .clipShape(
+                    .rect(
+                        cornerRadius: FormAttachmentMetrics.thumbnailCornerRadius,
+                        style: .continuous
                     )
-                }
+                )
 
-                ForEach(model.img2PromptPresets) { preset in
-                    Button {
-                        model.selectPreset(preset.id)
-                    } label: {
-                        selectorRowLabel(
-                            title: preset.name,
-                            isSelected: model.selectedPresetID == preset.id
-                        )
-                    }
-                }
-            }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.activeTemplateTitle)
+                        .font(.headline)
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
 
-            Section {
-                Button("管理 AI 指令…", systemImage: AppSymbols.settings) {
-                    finish(with: .openAIPromptSettings)
+                    Text(model.activeProfile?.name ?? String(localized: "未配置视觉模型"))
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } label: {
-            selectorCapsule(
-                systemImage: AppSymbols.aiPrompts,
-                title: model.activeTemplateTitle
-            )
+            .padding(.vertical, 2)
+
+            templateSelectorRow
+            modelSelectorRow
         }
-        .menuOrder(.fixed)
-        .accessibilityLabel("选择反推模板")
-        .accessibilityIdentifier(AccessibilityID.Img2Prompt.templateMenu)
     }
 
-    @ViewBuilder
-    private var modelSelectorControl: some View {
-        if model.availableProfiles.isEmpty {
-            Button {
-                finish(with: .openLLMSettings)
-            } label: {
-                selectorCapsule(
-                    systemImage: AppSymbols.llmModel,
-                    title: String(localized: "配置 AI 模型")
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(AccessibilityID.Img2Prompt.modelMenu)
-        } else {
+    private var templateSelectorRow: some View {
+        LabeledContent("反推模板") {
             Menu {
                 Section {
-                    ForEach(model.availableProfiles) { profile in
-                        Button {
-                            model.selectProfile(profile.id)
-                        } label: {
-                            selectorRowLabel(
-                                title: profile.name,
-                                isSelected: profile.id == model.activeProfile?.id
+                    Toggle(
+                        isOn: Binding(
+                            get: { model.selectedPresetID == nil },
+                            set: { _ in model.selectPreset(nil) }
+                        )
+                    ) {
+                        Text("默认 Danbooru")
+                    }
+
+                    ForEach(model.img2PromptPresets) { preset in
+                        Toggle(
+                            isOn: Binding(
+                                get: { model.selectedPresetID == preset.id },
+                                set: { _ in model.selectPreset(preset.id) }
                             )
+                        ) {
+                            Text(preset.name)
                         }
                     }
                 }
 
                 Section {
-                    Button("管理 AI 模型…", systemImage: AppSymbols.settings) {
-                        finish(with: .openLLMSettings)
+                    Button("管理 AI 指令…", systemImage: AppSymbols.settings) {
+                        finish(with: .openAIPromptSettings)
                     }
                 }
             } label: {
-                selectorCapsule(
-                    systemImage: AppSymbols.llmModel,
-                    title: model.activeProfile?.name ?? String(localized: "选择模型")
-                )
+                HStack(spacing: 4) {
+                    Text(model.activeTemplateTitle)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .lineLimit(1)
+                    Image(systemName: AppSymbols.chevronUpDown)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
             }
             .menuOrder(.fixed)
-            .accessibilityLabel("选择视觉模型")
-            .accessibilityIdentifier(AccessibilityID.Img2Prompt.modelMenu)
+            .accessibilityLabel("选择反推模板")
+            .accessibilityIdentifier(AccessibilityID.Img2Prompt.templateMenu)
         }
-    }
-
-    private func selectorCapsule(systemImage: String, title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(.secondaryLabel))
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Image(systemName: AppSymbols.chevronDown)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color(.tertiaryLabel))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .frame(minHeight: 32)
-        .background(Color(.tertiarySystemFill), in: .capsule)
-        .contentShape(.capsule)
     }
 
     @ViewBuilder
-    private func selectorRowLabel(title: String, isSelected: Bool) -> some View {
-        if isSelected {
-            Label(title, systemImage: AppSymbols.copied)
+    private var modelSelectorRow: some View {
+        if model.availableProfiles.isEmpty {
+            Button {
+                finish(with: .openLLMSettings)
+            } label: {
+                LabeledContent("视觉模型") {
+                    Text("前往配置")
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(AccessibilityID.Img2Prompt.modelMenu)
         } else {
-            Text(title)
+            LabeledContent("视觉模型") {
+                Menu {
+                    Section {
+                        ForEach(model.availableProfiles) { profile in
+                            Toggle(
+                                isOn: Binding(
+                                    get: { profile.id == model.activeProfile?.id },
+                                    set: { _ in model.selectProfile(profile.id) }
+                                )
+                            ) {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("管理 AI 模型…", systemImage: AppSymbols.settings) {
+                            finish(with: .openLLMSettings)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(model.activeProfile?.name ?? String(localized: "选择模型"))
+                            .foregroundStyle(Color(.secondaryLabel))
+                            .lineLimit(1)
+                        Image(systemName: AppSymbols.chevronUpDown)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
+                }
+                .menuOrder(.fixed)
+                .accessibilityLabel("选择视觉模型")
+                .accessibilityIdentifier(AccessibilityID.Img2Prompt.modelMenu)
+            }
         }
     }
 
     // MARK: - Phase Content
 
     @ViewBuilder
-    private var phaseContent: some View {
+    private var phaseSection: some View {
         switch model.phase {
         case .idle:
-            Color.clear
-                .frame(height: 120)
+            EmptyView()
         case .preparingImage:
-            loadingView(title: String(localized: "正在压缩图片…"))
+            loadingSection(title: String(localized: "正在压缩图片…"))
         case .analyzing:
-            loadingView(title: String(localized: "正在识别画面标签…"))
+            loadingSection(title: String(localized: "正在识别画面标签…"))
         case .calibrating:
-            loadingView(title: String(localized: "正在校准词库…"))
+            loadingSection(title: String(localized: "正在校准词库…"))
         case .failed(let message, let kind):
-            errorView(message: message, kind: kind)
+            errorSection(message: message, kind: kind)
         case .ready(let candidates):
-            readyTagsView(candidates: candidates)
+            readyTagsSection(candidates: candidates)
         }
     }
 
-    private func loadingView(title: String) -> some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.regular)
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private func loadingSection(title: String) -> some View {
+        Section {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.regular)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 24)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
     }
 
-    private func errorView(message: String, kind: Img2PromptModel.FailureKind) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: AppSymbols.warning)
-                .font(.title2)
-                .foregroundStyle(.secondary)
+    private func errorSection(message: String, kind: Img2PromptModel.FailureKind) -> some View {
+        Section {
+            VStack(spacing: 14) {
+                Image(systemName: AppSymbols.warning)
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
 
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 10) {
-                switch kind {
-                case .unconfiguredLLM:
-                    Button("前往配置 AI 模型") {
-                        finish(with: .openLLMSettings)
-                    }
-                    .buttonStyle(.borderedProminent)
-                case .visionNotSupported:
-                    if model.availableProfiles.count > 1 {
-                        Menu("切换模型") {
-                            ForEach(model.availableProfiles) { profile in
-                                Button {
-                                    model.selectProfile(profile.id)
-                                } label: {
-                                    selectorRowLabel(
-                                        title: profile.name,
-                                        isSelected: profile.id == model.activeProfile?.id
-                                    )
-                                }
-                            }
-                        }
-                        .menuOrder(.fixed)
-                        .buttonStyle(.borderedProminent)
-                    } else {
+                HStack(spacing: 10) {
+                    switch kind {
+                    case .unconfiguredLLM:
                         Button("前往配置 AI 模型") {
                             finish(with: .openLLMSettings)
                         }
                         .buttonStyle(.borderedProminent)
-                    }
+                        .buttonBorderShape(.capsule)
+                    case .visionNotSupported:
+                        if model.availableProfiles.count > 1 {
+                            Menu("切换模型") {
+                                ForEach(model.availableProfiles) { profile in
+                                    Toggle(
+                                        isOn: Binding(
+                                            get: { profile.id == model.activeProfile?.id },
+                                            set: { _ in model.selectProfile(profile.id) }
+                                        )
+                                    ) {
+                                        Text(profile.name)
+                                    }
+                                }
+                            }
+                            .menuOrder(.fixed)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                        } else {
+                            Button("前往配置 AI 模型") {
+                                finish(with: .openLLMSettings)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                        }
 
-                    Button("重试") {
-                        model.retry()
+                        Button("重试") {
+                            model.retry()
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    case .general:
+                        Button("重试") {
+                            model.retry()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                     }
-                    .buttonStyle(.bordered)
-                case .general:
-                    Button("重试") {
-                        model.retry()
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
     }
 
-    private func readyTagsView(candidates: [Img2PromptTagCandidate]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("已选 \(model.selectedCandidates.count) / \(candidates.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-
-                Spacer(minLength: 8)
-
-                filterActionButton(
-                    title: String(localized: "全选"),
-                    isDisabled: model.isAllSelected
-                ) {
-                    withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
-                        model.selectAll()
-                    }
-                    selectionFeedbackCount += 1
-                }
-
-                if model.hasUnmatchedCandidates && model.hasCatalogMatchedCandidates {
-                    filterActionButton(
-                        title: String(localized: "仅标准词"),
-                        isDisabled: model.isCatalogMatchedOnlySelected
-                    ) {
-                        withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
-                            model.selectCatalogMatchedOnly()
-                        }
-                        selectionFeedbackCount += 1
-                    }
-                }
-
-                filterActionButton(
-                    title: String(localized: "清空"),
-                    isDisabled: model.selectedCandidates.isEmpty
-                ) {
-                    withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
-                        model.clearSelection()
-                    }
-                    selectionFeedbackCount += 1
-                }
-            }
-
+    private func readyTagsSection(candidates: [Img2PromptTagCandidate]) -> some View {
+        Section {
             FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach(candidates) { candidate in
                     Img2PromptTagChipView(
@@ -404,6 +379,43 @@ struct Img2PromptSheet: View {
                     }
                 }
             }
+            .padding(.vertical, 4)
+
+            HStack(spacing: 14) {
+                filterActionButton(
+                    title: String(localized: "全选"),
+                    isDisabled: model.isAllSelected
+                ) {
+                    withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
+                        model.selectAll()
+                    }
+                }
+
+                if model.hasUnmatchedCandidates && model.hasCatalogMatchedCandidates {
+                    filterActionButton(
+                        title: String(localized: "仅标准词"),
+                        isDisabled: model.isCatalogMatchedOnlySelected
+                    ) {
+                        withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
+                            model.selectCatalogMatchedOnly()
+                        }
+                    }
+                }
+
+                Spacer()
+
+                filterActionButton(
+                    title: String(localized: "清空"),
+                    isDisabled: model.selectedCandidates.isEmpty
+                ) {
+                    withAnimation(AppMotion.snappy(reduceMotion: reduceMotion, duration: 0.18)) {
+                        model.clearSelection()
+                    }
+                }
+            }
+        } header: {
+            Text("识别标签（已选 \(model.selectedCandidates.count.formatted()) / \(candidates.count.formatted())）")
+                .monospacedDigit()
         }
     }
 
@@ -417,7 +429,7 @@ struct Img2PromptSheet: View {
             .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Color.accentColor)
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .contentShape(.rect)
+            .contentShape(Rectangle().inset(by: -8))
             .buttonStyle(.plain)
             .disabled(isDisabled)
     }

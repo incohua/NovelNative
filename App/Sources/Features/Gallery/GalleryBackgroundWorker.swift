@@ -7,6 +7,8 @@ nonisolated struct GallerySearchEntry: Sendable {
     let isFavorite: Bool
     let customTags: Set<String>
     let lowercasedCustomTags: [String]
+    let stylePresetID: UUID?
+    let lowercasedRecipeName: String?
     let lowercasedSearchBlob: String
     let rawPrompt: String
 
@@ -16,6 +18,9 @@ nonisolated struct GallerySearchEntry: Sendable {
         self.isFavorite = record.isFavorite
         self.customTags = Set(record.customTags)
         self.lowercasedCustomTags = record.customTags.map { $0.lowercased() }
+        self.stylePresetID = record.stylePresetID
+        let trimmedRecipeName = record.stylePresetName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.lowercasedRecipeName = (trimmedRecipeName?.isEmpty == false) ? trimmedRecipeName?.lowercased() : nil
         self.lowercasedSearchBlob = "\(record.prompt)\n\(record.negativePrompt)\n\(record.modelIdentifier)".lowercased()
         self.rawPrompt = record.prompt
     }
@@ -32,6 +37,8 @@ nonisolated struct PreparedGalleryIngest: Sendable {
     let modelIdentifier: String
     let prompt: String
     let negativePrompt: String
+    let stylePresetID: UUID?
+    let stylePresetName: String?
     let snapshotData: Data
 }
 
@@ -44,6 +51,8 @@ nonisolated enum GalleryBackgroundWorker {
         cleanTagQuery: String,
         favoritesOnly: Bool,
         selectedTags: Set<String>,
+        selectedRecipeID: UUID? = nil,
+        hiddenRecipeIDs: Set<UUID> = [],
         catalogMatches: Set<String>
     ) async -> [UUID] {
         filterSearchEntries(
@@ -52,6 +61,8 @@ nonisolated enum GalleryBackgroundWorker {
             cleanTagQuery: cleanTagQuery,
             favoritesOnly: favoritesOnly,
             selectedTags: selectedTags,
+            selectedRecipeID: selectedRecipeID,
+            hiddenRecipeIDs: hiddenRecipeIDs,
             catalogMatches: catalogMatches
         )
     }
@@ -62,6 +73,8 @@ nonisolated enum GalleryBackgroundWorker {
         cleanTagQuery: String,
         favoritesOnly: Bool,
         selectedTags: Set<String>,
+        selectedRecipeID: UUID? = nil,
+        hiddenRecipeIDs: Set<UUID> = [],
         catalogMatches: Set<String>
     ) -> [UUID] {
         let lowercasedQuery = query.lowercased()
@@ -76,11 +89,23 @@ nonisolated enum GalleryBackgroundWorker {
             if !selectedTags.isEmpty && !selectedTags.isSubset(of: entry.customTags) {
                 continue
             }
+            if let selectedRecipeID {
+                guard entry.stylePresetID == selectedRecipeID, !hiddenRecipeIDs.contains(selectedRecipeID) else {
+                    continue
+                }
+            }
             if lowercasedQuery.isEmpty {
                 matched.append(entry.id)
                 continue
             }
             if entry.lowercasedSearchBlob.contains(lowercasedQuery) {
+                matched.append(entry.id)
+                continue
+            }
+            if let lowercasedRecipeName = entry.lowercasedRecipeName,
+                !(entry.stylePresetID.map { hiddenRecipeIDs.contains($0) } ?? false),
+                lowercasedRecipeName.contains(lowercasedQuery)
+            {
                 matched.append(entry.id)
                 continue
             }
@@ -106,6 +131,8 @@ nonisolated enum GalleryBackgroundWorker {
         images: [GeneratedImage],
         recordIDs: [UUID],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         resolvedDimensions: [(width: Int, height: Int)]?,
         baseTimestamp: Date,
@@ -115,6 +142,8 @@ nonisolated enum GalleryBackgroundWorker {
             images: images,
             recordIDs: recordIDs,
             params: params,
+            stylePresetID: stylePresetID,
+            stylePresetName: stylePresetName,
             stylePresetPrompt: stylePresetPrompt,
             resolvedDimensions: resolvedDimensions,
             baseTimestamp: baseTimestamp,
@@ -126,12 +155,17 @@ nonisolated enum GalleryBackgroundWorker {
         images: [GeneratedImage],
         recordIDs: [UUID],
         params: ImageGenerationParams,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
         stylePresetPrompt: String?,
         resolvedDimensions: [(width: Int, height: Int)]?,
         baseTimestamp: Date,
         store: any GalleryImageFileStore
     ) -> [PreparedGalleryIngest] {
         let encoder = JSONEncoder()
+        let trimmedRecipeName = stylePresetName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPresetID: UUID? = (trimmedRecipeName?.isEmpty == false) ? stylePresetID : nil
+        let normalizedPresetName: String? = (normalizedPresetID != nil) ? trimmedRecipeName : nil
         var prepared: [PreparedGalleryIngest] = []
         prepared.reserveCapacity(images.count)
 
@@ -166,6 +200,8 @@ nonisolated enum GalleryBackgroundWorker {
             let snapshot = GalleryGenerationSnapshot(
                 params: params,
                 actualSeed: image.seed,
+                stylePresetID: normalizedPresetID,
+                stylePresetName: normalizedPresetName,
                 stylePresetPrompt: stylePresetPrompt
             )
             let snapshotData = (try? encoder.encode(snapshot)) ?? Data()
@@ -182,6 +218,8 @@ nonisolated enum GalleryBackgroundWorker {
                     modelIdentifier: snapshot.model.rawIdentifier,
                     prompt: params.prompt,
                     negativePrompt: params.negativePrompt,
+                    stylePresetID: normalizedPresetID,
+                    stylePresetName: normalizedPresetName,
                     snapshotData: snapshotData
                 )
             )

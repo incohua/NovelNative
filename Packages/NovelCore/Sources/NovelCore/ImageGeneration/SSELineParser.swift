@@ -194,24 +194,39 @@ public actor SSELineParser {
 
         let decoder = JSONDecoder()
 
-        let header: WireSSEEventHeader
+        // 当仅关心终帧且原始载荷疑似中间帧时，先轻量解析事件头并直接跳过，避免拷贝多 MB Base64 图像字段
+        if finalOnly, containsASCIIBytes(trimmed, needle: intermediateEventMarker) {
+            let header: WireSSEEventHeader
+            do {
+                header = try decoder.decode(WireSSEEventHeader.self, from: trimmed)
+            } catch {
+                Log.network.notice("SSE 帧头解析失败")
+                throw .invalidResponse
+            }
+            if header.eventType == "intermediate" {
+                return nil
+            }
+        }
+
+        // 单次完整 JSON 解码，消除原本「先解 Header 再解 Frame」对多 MB 载荷的双重解析开销
+        let frame: WireSSEFrame
         do {
-            header = try decoder.decode(WireSSEEventHeader.self, from: trimmed)
+            frame = try decoder.decode(WireSSEFrame.self, from: trimmed)
         } catch {
-            Log.network.notice("SSE 帧头解析失败")
+            Log.network.notice("SSE 帧解析失败")
             throw .invalidResponse
         }
 
-        if header.eventType == "error" {
-            let code = header.statusCode ?? 500
+        if frame.eventType == "error" {
+            let code = frame.statusCode ?? 500
             throw APIError.from(
                 status: code,
-                body: (try? JSONEncoder().encode(["message": header.message ?? ""])) ?? Data()
+                body: (try? JSONEncoder().encode(["message": frame.message ?? ""])) ?? Data()
             )
         }
 
         // 跳过未知或无 event_type 的网关保活/心跳/排队帧（如 {"type":"ping"}、{"event_type":"keepalive"}）
-        guard let eventType = header.eventType,
+        guard let eventType = frame.eventType,
             let kind = ImageStreamEvent.Kind(rawValue: eventType)
         else {
             return nil
@@ -219,14 +234,6 @@ public actor SSELineParser {
 
         if finalOnly && kind == .intermediate {
             return nil
-        }
-
-        let frame: WireSSEFrame
-        do {
-            frame = try decoder.decode(WireSSEFrame.self, from: trimmed)
-        } catch {
-            Log.network.notice("SSE 帧解析失败")
-            throw .invalidResponse
         }
 
         guard let rawBase64 = frame.image else {
@@ -249,6 +256,33 @@ public actor SSELineParser {
             sigma: frame.sigma,
             imageData: imageData
         )
+    }
+
+    private static let intermediateEventMarker: [UInt8] = Array("\"intermediate\"".utf8)
+
+    private static func containsASCIIBytes(_ haystack: Data, needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return false }
+        return haystack.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            guard let base = bytes.baseAddress else { return false }
+            let first = needle[0]
+            let limit = bytes.count - needle.count
+            var idx = 0
+            while idx <= limit {
+                if base[idx] == first {
+                    var matched = true
+                    for offset in 1..<needle.count where base[idx + offset] != needle[offset] {
+                        matched = false
+                        break
+                    }
+                    if matched {
+                        return true
+                    }
+                }
+                idx += 1
+            }
+            return false
+        }
     }
 
     private static func nextLineBreak(in chunk: Data, from offset: Int) -> (offset: Int, isCR: Bool)? {
@@ -396,7 +430,7 @@ private struct WireSSEFrame: Decodable {
         }
     }
 
-    var eventType: String
+    var eventType: String?
     var sampleIndex: Int?
     var stepIndex: Int?
     var generationID: GenerationID?

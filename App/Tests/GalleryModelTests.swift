@@ -115,9 +115,10 @@ struct GalleryModelTests {
             autoCharacterPositions: true
         )
 
-        app.generate.onImagesProduced?(
+        app.generate.emitProducedImages(
             [GeneratedImage(data: Data([0x01, 0x02, 0x03]), seed: 987_654, format: .png)],
-            sourceParams
+            usedParams: sourceParams,
+            stylePresetPrompt: nil
         )
 
         let record = try #require(app.gallery.records.first)
@@ -977,5 +978,162 @@ struct GalleryModelTests {
 
         // 再次幂等调用 removeAllImages 不抛错
         try diskStore.removeAllImages()
+    }
+
+    @Test("图库完整记录画风配方归属、支持详情按配方索引与名称搜索，且放大与撤销删图均保留归属")
+    func recipeAttributionIndexingSearchUpscaleAndUndo() async throws {
+        let app = TestModelFactory.makeAppModel()
+        app.gallery.load()
+
+        let recipeA = StylePreset(name: "水彩淡彩", positivePrompt: "watercolor, soft light")
+        let recipeB = StylePreset(name: "赛博霓虹", positivePrompt: "cyberpunk, neon")
+        app.generate.saveStylePreset(recipeA, activate: true)
+        app.generate.saveStylePreset(recipeB, activate: false)
+
+        // 1. 单配方生图写入配方归属
+        app.generate.acceptProducedImages(
+            [GeneratedImage(data: Data([1, 2, 3]), seed: 101, format: .png)],
+            usedParams: ImageGenerationParams(model: .v45Full, prompt: "1girl, watercolor, soft light")
+        )
+        // 2. 双配方对比或显式发射分别归属各自配方
+        app.generate.emitProducedImages(
+            [GeneratedImage(data: Data([4, 5, 6]), seed: 202, format: .png)],
+            usedParams: ImageGenerationParams(model: .v45Full, prompt: "1girl, cyberpunk, neon"),
+            stylePresetID: recipeB.id,
+            stylePresetName: recipeB.name,
+            stylePresetPrompt: recipeB.positivePrompt
+        )
+        // 3. 无配方生图不附带归属
+        app.generate.clearStylePreset()
+        app.generate.acceptProducedImages(
+            [GeneratedImage(data: Data([7, 8, 9]), seed: 303, format: .png)],
+            usedParams: ImageGenerationParams(model: .v45Full, prompt: "1boy, monochrome")
+        )
+
+        #expect(app.gallery.records.count == 3)
+        let recordA = try #require(app.gallery.records.first { $0.stylePresetID == recipeA.id })
+        let recordB = try #require(app.gallery.records.first { $0.stylePresetID == recipeB.id })
+        let recordNone = try #require(app.gallery.records.first { $0.stylePresetID == nil })
+
+        let snapshotA = app.gallery.decodedSnapshot(for: recordA)
+        #expect(snapshotA.stylePresetID == recipeA.id)
+        #expect(snapshotA.stylePresetName == "水彩淡彩")
+        #expect(
+            app.gallery.effectiveRecipeAttribution(for: recordA, snapshot: snapshotA)
+                == GalleryRecipeFilter(id: recipeA.id, name: "水彩淡彩")
+        )
+        #expect(app.gallery.effectiveRecipeAttribution(for: recordNone) == nil)
+
+        // 4. 本地放大继承源图配方归属
+        let upscaledID = app.gallery.ingestLocalUpscaledImage(
+            LocalUpscaleOutput(
+                imageData: Data([10, 11, 12]),
+                width: 1_664,
+                height: 2_432,
+                format: .png
+            ),
+            sourceRecord: recordA
+        )
+        let upscaledRecord = try #require(app.gallery.record(for: upscaledID))
+        #expect(upscaledRecord.stylePresetID == recipeA.id)
+        #expect(upscaledRecord.stylePresetName == "水彩淡彩")
+        #expect(app.gallery.recipeCount(for: recipeA.id) == 2)
+
+        // 5. 按配方索引仅展示对应配方作品，并可一键清除恢复全部
+        app.gallery.selectRecipeFilter(GalleryRecipeFilter(id: recipeA.id, name: recipeA.name))
+        #expect(Set(app.gallery.filteredItems.map(\.id)) == Set([recordA.id, upscaledID]))
+        app.gallery.clearRecipeFilter()
+        #expect(app.gallery.filteredItems.count == 4)
+
+        // 6. 搜索配方名命中对应作品
+        app.gallery.searchText = "赛博霓虹"
+        await app.gallery.applySearchNow()
+        #expect(app.gallery.filteredItems.map(\.id) == [recordB.id])
+        app.gallery.searchText = ""
+        await app.gallery.applySearchNow()
+
+        // 7. 撤销图库删图完整保留配方归属
+        app.gallery.deleteRecordsWithUndo(ids: [recordB.id], autoCommitDelay: nil)
+        #expect(app.gallery.record(for: recordB.id) == nil)
+        let restoredID = app.gallery.undoPendingDeletion()
+        #expect(restoredID == recordB.id)
+        let restoredB = try #require(app.gallery.record(for: recordB.id))
+        #expect(restoredB.stylePresetID == recipeB.id)
+        #expect(restoredB.stylePresetName == "赛博霓虹")
+    }
+
+    @Test("重命名与删除配方自动同步或剥离图库配方归属标签（含 5 秒撤销窗口与未懒加载图库），绝不删除图片")
+    func recipeRenameAndDeletionCleanUpGalleryAttributionWithoutDeletingImages() throws {
+        let app = TestModelFactory.makeAppModel()
+        app.gallery.load()
+
+        var recipe = StylePreset(name: "旧水彩", positivePrompt: "watercolor")
+        app.generate.saveStylePreset(recipe, activate: true)
+        app.generate.acceptProducedImages(
+            [GeneratedImage(data: Data([1, 2, 3]), seed: 11, format: .png)],
+            usedParams: ImageGenerationParams(model: .v45Full, prompt: "1girl, watercolor")
+        )
+        let recordID = try #require(app.gallery.records.first?.id)
+        app.gallery.selectRecipeFilter(GalleryRecipeFilter(id: recipe.id, name: recipe.name))
+
+        // 重命名配方同步更新图库记录、快照与当前激活的配方筛选名
+        recipe.name = "新透明水彩"
+        app.generate.saveStylePreset(recipe, activate: true)
+        let renamedRecord = try #require(app.gallery.record(for: recordID))
+        #expect(renamedRecord.stylePresetName == "新透明水彩")
+        #expect(app.gallery.decodedSnapshot(for: renamedRecord).stylePresetName == "新透明水彩")
+        #expect(app.gallery.selectedRecipeFilter?.name == "新透明水彩")
+
+        // 可撤销删除窗口期内立即隐藏配方归属并退出该配方筛选，撤销后无损恢复
+        app.generate.deleteStylePresetsWithUndo(ids: [recipe.id], autoCommitDelay: nil)
+        #expect(app.gallery.selectedRecipeFilter == nil)
+        #expect(app.gallery.effectiveRecipeAttribution(for: renamedRecord) == nil)
+        #expect(app.gallery.records.count == 1)
+
+        #expect(app.generate.undoPendingRecipeDeletion())
+        #expect(
+            app.gallery.effectiveRecipeAttribution(for: renamedRecord)
+                == GalleryRecipeFilter(id: recipe.id, name: "新透明水彩")
+        )
+
+        // 正式提交删除配方后永久移除作品上的配方归属标签，但作品图片、原图文件与提示词完好保留
+        app.generate.deleteStylePresetsWithUndo(ids: [recipe.id], autoCommitDelay: nil)
+        app.generate.commitPendingRecipeDeletion()
+        let cleanedRecord = try #require(app.gallery.record(for: recordID))
+        #expect(app.gallery.records.count == 1)
+        #expect(cleanedRecord.stylePresetID == nil)
+        #expect(cleanedRecord.stylePresetName == nil)
+        #expect(cleanedRecord.prompt == "1girl, watercolor")
+        let cleanedSnapshot = app.gallery.decodedSnapshot(for: cleanedRecord)
+        #expect(cleanedSnapshot.stylePresetID == nil)
+        #expect(cleanedSnapshot.stylePresetName == nil)
+        #expect(app.gallery.loadImageData(for: cleanedRecord) == Data([1, 2, 3]))
+
+        // 即使图库在冷启动后尚未懒加载（hasLoaded == false），直接删除配方也会落盘清理 SwiftData 归属
+        let coldContainer = AppDependencies.makeModelContainer(inMemory: true)
+        let recipeCold = StylePreset(name: "冷启动配方", positivePrompt: "oil painting")
+        let coldSeedGallery = TestModelFactory.makeGalleryModel(modelContainer: coldContainer)
+        coldSeedGallery.ingestGeneratedImages(
+            [GeneratedImage(data: Data([9, 9]), seed: 77, format: .png)],
+            params: ImageGenerationParams(model: .v45Full, prompt: "1girl, oil painting"),
+            stylePresetID: recipeCold.id,
+            stylePresetName: recipeCold.name,
+            stylePresetPrompt: recipeCold.positivePrompt
+        )
+        let coldApp = TestModelFactory.makeAppModel(
+            dependencies: .preview(modelContainer: coldContainer)
+        )
+        #expect(!coldApp.gallery.hasLoaded)
+        coldApp.generate.saveStylePreset(recipeCold, activate: false)
+        coldApp.generate.deleteStylePreset(id: recipeCold.id)
+
+        // 随后首次打开图库加载：作品仍在，但已删除配方的归属标签已彻底剥离
+        coldApp.gallery.load()
+        #expect(coldApp.gallery.records.count == 1)
+        let coldRecord = try #require(coldApp.gallery.records.first)
+        #expect(coldRecord.stylePresetID == nil)
+        #expect(coldRecord.stylePresetName == nil)
+        #expect(coldApp.gallery.decodedSnapshot(for: coldRecord).stylePresetID == nil)
+        #expect(coldApp.gallery.decodedSnapshot(for: coldRecord).stylePresetName == nil)
     }
 }

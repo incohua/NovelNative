@@ -1,12 +1,27 @@
 import Foundation
+import Synchronization
 
 /// 复刻 Aaalice `FastTagService` 的多层本地词库与中文译文融合边界：
 /// - 英文与别名优先查已下载的完整 `tag_catalog.db`（22.1 万主词 + 7.1 万别名），未安装时回退内置精简库；
-/// - 中文反查与译文解析按 `override 纠错 > 完整 ffdkj 词典 > 内置中文 > missing 基线` 顺序融合。
-public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
+/// - 中文反查与译文解析按 `override 纠错 > 完整 ffdkj 词典 > 内置中文 > missing 基线` 顺序融合，并维护可热失效的融合译文内存缓存。
+public final class CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
+    private enum CachedTranslation: Sendable {
+        case found(String)
+        case missing
+    }
+
+    private struct MergedTranslationCacheState: Sendable {
+        var generation: UInt64 = 0
+        var entries: [String: CachedTranslation] = [:]
+    }
+
     private let bundledCatalog: any TagCatalogQuerying
     private let fullCatalogProvider: @Sendable () async -> GRDBTagCatalogRepository?
     private let zhDictionaryProvider: @Sendable () async -> GRDBZhDictionaryRepository?
+    private let mergedTranslationCache = Mutex(MergedTranslationCacheState())
+    internal let mergedTranslationMissCount = Mutex<Int>(0)
+
+    private static let maxMergedTranslationCacheEntries = 8_000
 
     public init(
         bundledCatalog: any TagCatalogQuerying,
@@ -16,6 +31,14 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
         self.bundledCatalog = bundledCatalog
         self.fullCatalogProvider = fullCatalogProvider
         self.zhDictionaryProvider = zhDictionaryProvider
+    }
+
+    /// 当离线词库包或社区中文词典发生安装、替换或卸载时立即清空融合译文缓存，并递增代数拦截在途旧结果回填。
+    public func invalidateCache() {
+        mergedTranslationCache.withLock { state in
+            state.generation &+= 1
+            state.entries.removeAll(keepingCapacity: true)
+        }
     }
 
     public func searchTags(prefix: String, limit: Int) async throws -> [TagSuggestion] {
@@ -30,15 +53,23 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
         let clampedLimit = max(0, min(limit, 100))
         guard clampedLimit > 0 else { return [] }
 
+        let signpost = PerformanceSignposter.beginTagSearch(limit: clampedLimit)
+        var emittedCount = 0
+        defer {
+            PerformanceSignposter.endTagSearch(signpost, resultCount: emittedCount)
+        }
+
         let parsed = ParsedTagQuery(raw: prefix)
         let effectiveCategory = category ?? parsed.category
 
         if GRDBTagCatalogRepository.containsHanCharacters(parsed.body) {
-            return try await searchChineseCombined(
+            let results = try await searchChineseCombined(
                 parsed: parsed,
                 category: effectiveCategory,
                 limit: clampedLimit
             )
+            emittedCount = results.count
+            return results
         }
 
         let fullCatalog = await fullCatalogProvider()
@@ -64,6 +95,7 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
                 }
             }
         }
+        emittedCount = results.count
         return results
     }
 
@@ -78,6 +110,28 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
         }
         guard !uniqueKeys.isEmpty else { return [:] }
 
+        let signpost = PerformanceSignposter.beginTranslationLookup(tagCount: uniqueKeys.count)
+        var result: [String: String] = [:]
+        defer {
+            PerformanceSignposter.endTranslationLookup(signpost, hitCount: result.count)
+        }
+
+        var missing: [String] = []
+        let startGeneration: UInt64 = mergedTranslationCache.withLock { state in
+            for key in uniqueKeys {
+                if let cached = state.entries[key] {
+                    if case .found(let value) = cached {
+                        result[key] = value
+                    }
+                } else {
+                    missing.append(key)
+                }
+            }
+            return state.generation
+        }
+        guard !missing.isEmpty else { return result }
+
+        mergedTranslationMissCount.withLock { $0 += 1 }
         let fullCatalog = await fullCatalogProvider()
         let zhDictionary = await zhDictionaryProvider()
 
@@ -85,23 +139,23 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
 
         // 1. 人工纠错覆盖（tag_catalog.db zh_translations mode = 1）
         if let fullCatalog {
-            let overrides = await fullCatalog.resolveBundledTranslations(for: uniqueKeys, mode: .override)
+            let overrides = await fullCatalog.resolveBundledTranslations(for: missing, mode: .override)
             resolved.merge(overrides) { _, newValue in newValue }
         }
 
         // 2. 完整社区 ffdkj 中文词典
-        var remaining = uniqueKeys.filter { resolved[$0] == nil }
+        var remaining = missing.filter { resolved[$0] == nil }
         if !remaining.isEmpty, let zhDictionary {
             let dict = await zhDictionary.lookupTranslations(for: remaining)
             resolved.merge(dict) { existing, _ in existing }
-            remaining = uniqueKeys.filter { resolved[$0] == nil }
+            remaining = missing.filter { resolved[$0] == nil }
         }
 
         // 3. 内置精简库 6.9 万条简中释义
         if !remaining.isEmpty {
             let bundled = await bundledCatalog.lookupTranslations(for: remaining)
             resolved.merge(bundled) { existing, _ in existing }
-            remaining = uniqueKeys.filter { resolved[$0] == nil }
+            remaining = missing.filter { resolved[$0] == nil }
         }
 
         // 4. 完整词库基线兜底（tag_catalog.db zh_translations mode = 0）
@@ -110,7 +164,29 @@ public struct CompositeTagCatalogRepository: TagCatalogQuerying, Sendable {
             resolved.merge(fallbacks) { existing, _ in existing }
         }
 
-        return resolved
+        mergedTranslationCache.withLock { state in
+            guard state.generation == startGeneration else { return }
+            if state.entries.count + missing.count > Self.maxMergedTranslationCacheEntries {
+                let dropCount = state.entries.count / 2
+                var removed = 0
+                for key in Array(state.entries.keys) where removed < dropCount {
+                    state.entries.removeValue(forKey: key)
+                    removed += 1
+                }
+            }
+            for key in missing {
+                if let value = resolved[key] {
+                    state.entries[key] = .found(value)
+                } else {
+                    state.entries[key] = .missing
+                }
+            }
+        }
+
+        for (key, value) in resolved {
+            result[key] = value
+        }
+        return result
     }
 
     public func lookupPostCounts(for tags: [String]) async -> [String: Int] {

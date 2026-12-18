@@ -1,8 +1,27 @@
 import Foundation
+import Synchronization
 
 /// 把提示词原文切成词条，只读取不改写；所有修改都由 `PromptTagEditor` 按区间替换原文。
 public enum PromptTagParser {
+    private struct ParseCacheEntry: Sendable {
+        let prompt: String
+        let tokens: [PromptTagToken]
+    }
+
+    private static let maxParseCacheEntries = 4
+    private static let parseCache = Mutex<[ParseCacheEntry]>([])
+
     public static func parse(_ prompt: String) -> [PromptTagToken] {
+        guard !prompt.isEmpty else { return [] }
+        if let cached = cachedTokens(for: prompt) {
+            return cached
+        }
+        let tokens = parseUncached(prompt)
+        storeCachedTokens(tokens, for: prompt)
+        return tokens
+    }
+
+    internal static func parseUncached(_ prompt: String) -> [PromptTagToken] {
         let chars = Array(prompt)
         var tokens: [PromptTagToken] = []
         var index = 0
@@ -26,6 +45,32 @@ public enum PromptTagParser {
         return tokens
     }
 
+    private static func cachedTokens(for prompt: String) -> [PromptTagToken]? {
+        parseCache.withLock { entries in
+            guard let index = entries.firstIndex(where: { $0.prompt == prompt }) else {
+                return nil
+            }
+            let hit = entries[index]
+            if index != entries.count - 1 {
+                entries.remove(at: index)
+                entries.append(hit)
+            }
+            return hit.tokens
+        }
+    }
+
+    private static func storeCachedTokens(_ tokens: [PromptTagToken], for prompt: String) {
+        parseCache.withLock { entries in
+            if let existingIndex = entries.firstIndex(where: { $0.prompt == prompt }) {
+                entries.remove(at: existingIndex)
+            }
+            entries.append(ParseCacheEntry(prompt: prompt, tokens: tokens))
+            if entries.count > maxParseCacheEntries {
+                entries.removeFirst(entries.count - maxParseCacheEntries)
+            }
+        }
+    }
+
     /// 剥离提示词中所有被 `/*...*/` 临时禁用的词条及多余逗号；不含禁用词条时原样返回。
     public static func strippingDisabledTags(from prompt: String) -> String {
         let tokens = parse(prompt)
@@ -43,7 +88,20 @@ public enum PromptTagParser {
     }
 
     static func isSeparator(_ character: Character) -> Bool {
-        character == "," || character == "，" || character.isWhitespace
+        character == "," || character == "，" || character == "、" || character.isWhitespace
+    }
+
+    /// 判断指定位置是否为主边界分隔符（逗号、全角逗号、顿号、换行或顶层单竖线 `|`；普通词内空格不算主边界）。
+    static func isMajorBoundary(_ chars: [Character], at index: Int, inRandomizer: Bool = false) -> Bool {
+        let character = chars[index]
+        if character == "," || character == "，" || character == "、" || character.isNewline {
+            return true
+        }
+        return !inRandomizer && isCharacterSeparator(chars, at: index)
+    }
+
+    private static func isInlineSpace(_ character: Character) -> Bool {
+        character == " " || character == "\t"
     }
 
     private static func isCharacterSeparator(_ chars: [Character], at index: Int) -> Bool {
@@ -152,14 +210,41 @@ public enum PromptTagParser {
         return nil
     }
 
-    /// `marker` 前紧贴着一个数字（`…, 0.5::`）时，说明这个 `::` 是下一块的开头，返回该数字的起点。
+    /// `marker` 前紧贴着一个数字（`…, 0.5::`）时，仅当数字前（跳过行内空白）紧邻逗号/换行/顶层竖线等主边界，
+    /// 且 `marker` 之后存在非空后续正文时，才认定为下一个数值权重块的开头；
+    /// 词内空格后跟数字（如 `1.5::A 3::`、`0.8::year 2024::`）或末尾收尾数字（如 `1.5::a, 3::`）一律视为当前块闭合。
     private static func numericOpenerStart(_ chars: [Character], before marker: Int, floor: Int) -> Int? {
         var cursor = marker
         while cursor > floor, isNumberCharacter(chars[cursor - 1]) { cursor -= 1 }
         guard cursor < marker else { return nil }
-        let atBoundary = cursor == floor || isSeparator(chars[cursor - 1])
-        guard atBoundary, numericOpener(chars, at: cursor) != nil else { return nil }
+        guard hasMajorBoundary(chars, before: cursor, floor: floor) else { return nil }
+        guard numericOpener(chars, at: cursor) != nil else { return nil }
+        guard hasFollowingTokenContent(chars, after: marker + 2) else { return nil }
         return cursor
+    }
+
+    private static func hasMajorBoundary(_ chars: [Character], before cursor: Int, floor: Int) -> Bool {
+        var prev = cursor
+        while prev > floor, isInlineSpace(chars[prev - 1]) {
+            prev -= 1
+        }
+        guard prev > floor else { return false }
+        return isMajorBoundary(chars, at: prev - 1)
+    }
+
+    private static func hasFollowingTokenContent(_ chars: [Character], after index: Int) -> Bool {
+        var cursor = index
+        while cursor < chars.count, isInlineSpace(chars[cursor]) {
+            cursor += 1
+        }
+        guard cursor < chars.count else { return false }
+        if isMajorBoundary(chars, at: cursor) {
+            return false
+        }
+        if cursor + 1 < chars.count, chars[cursor] == ":", chars[cursor + 1] == ":" {
+            return false
+        }
+        return true
     }
 
     private static func isNumberCharacter(_ character: Character) -> Bool {
@@ -244,10 +329,7 @@ public enum PromptTagParser {
                 }
             }
             if depth == 0 {
-                if character == "," || character == "，" || character.isNewline {
-                    return cursor
-                }
-                if !inRandomizer, isCharacterSeparator(chars, at: cursor) {
+                if isMajorBoundary(chars, at: cursor, inRandomizer: inRandomizer) {
                     return cursor
                 }
             }

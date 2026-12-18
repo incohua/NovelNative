@@ -38,9 +38,17 @@ nonisolated struct GalleryGenerationSnapshot: Codable, Equatable, Sendable {
     var skipCfgAboveSigma: Double?
     var characterPrompts: [CharacterPrompt]
     var autoCharacterPositions: Bool
+    var stylePresetID: UUID?
+    var stylePresetName: String?
     var stylePresetPrompt: String?
 
-    init(params: ImageGenerationParams, actualSeed: Int? = nil, stylePresetPrompt: String? = nil) {
+    init(
+        params: ImageGenerationParams,
+        actualSeed: Int? = nil,
+        stylePresetID: UUID? = nil,
+        stylePresetName: String? = nil,
+        stylePresetPrompt: String? = nil
+    ) {
         let effectiveModel = ImageGenerationRequest.resolveEffectiveModel(for: params)
         let normalizedModel = Self.normalizedBaseModel(effectiveModel)
         let isV5 = normalizedModel.isV5Family
@@ -82,6 +90,8 @@ nonisolated struct GalleryGenerationSnapshot: Codable, Equatable, Sendable {
             }
             : params.characterPrompts
         self.autoCharacterPositions = params.autoCharacterPositions
+        self.stylePresetID = stylePresetID
+        self.stylePresetName = stylePresetName
         self.stylePresetPrompt = stylePresetPrompt
     }
 

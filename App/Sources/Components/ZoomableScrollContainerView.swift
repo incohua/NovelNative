@@ -98,8 +98,47 @@ final class ZoomableScrollContainerView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
+    private var transparencyCheckTask: Task<Void, Never>?
+    private var transparencyCheckGeneration: UInt64 = 0
+
     private func updateTransparencyCheckerboard(for image: UIImage?) {
-        guard let image, ImageTransparencyDetector.hasMeaningfulTransparency(in: image) else {
+        transparencyCheckTask?.cancel()
+        transparencyCheckTask = nil
+        transparencyCheckGeneration &+= 1
+        let generation = transparencyCheckGeneration
+
+        guard let image, let cgImage = image.cgImage else {
+            imageView.backgroundColor = .clear
+            return
+        }
+        // 无 alpha 通道的图像 O(1) 直接跳过，不触发任何绘制或任务派发
+        switch cgImage.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            imageView.backgroundColor = .clear
+            return
+        default:
+            break
+        }
+
+        let key = ImageTransparencyDetector.cacheKey(for: image) ?? "\(ObjectIdentifier(cgImage).hashValue)"
+        if let cached = ImageTransparencyDetector.cachedTransparency(for: key) {
+            applyCheckerboardBackground(hasAlpha: cached)
+            return
+        }
+
+        imageView.backgroundColor = .clear
+        transparencyCheckTask = Task { @MainActor [weak self] in
+            let hasAlpha = await ImageTransparencyDetector.detectMeaningfulTransparency(
+                in: cgImage,
+                cacheKey: key
+            )
+            guard !Task.isCancelled, let self, self.transparencyCheckGeneration == generation else { return }
+            self.applyCheckerboardBackground(hasAlpha: hasAlpha)
+        }
+    }
+
+    private func applyCheckerboardBackground(hasAlpha: Bool) {
+        guard hasAlpha else {
             imageView.backgroundColor = .clear
             return
         }
@@ -139,19 +178,20 @@ final class ZoomableScrollContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        if !isZoomed && needsRefitAtMinimumZoom {
-            needsRefitAtMinimumZoom = false
-            layoutImageToFitBounds()
-        } else {
-            centerImageView()
-        }
+        centerImageView()
         reportZoomStateIfNeeded()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        if !isZoomed && needsRefitAtMinimumZoom {
+        if needsRefitAtMinimumZoom,
+            abs(scale - minimumZoomScale) < 0.001,
+            abs(zoomScale - minimumZoomScale) < 0.001,
+            imageView.transform == .identity
+        {
             needsRefitAtMinimumZoom = false
             layoutImageToFitBounds()
+        } else {
+            centerImageView()
         }
         reportZoomStateIfNeeded()
     }

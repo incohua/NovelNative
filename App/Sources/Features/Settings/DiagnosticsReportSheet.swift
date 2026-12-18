@@ -74,6 +74,8 @@ struct DiagnosticsReportSheet: View {
             copyResetTask = nil
         }
         .presentationSizing(.form)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     @concurrent
@@ -81,11 +83,13 @@ struct DiagnosticsReportSheet: View {
         environment: FeedbackURLBuilder.Environment
     ) async -> String {
         let summaries = MetricKitDiagnosticsCollector.shared.recentSummaries()
+        let reportCounts = MetricKitDiagnosticsCollector.shared.storedReportCounts()
         let logs = DiagnosticsReportBuilder.fetchRecentSanitizedLogs()
         return DiagnosticsReportBuilder.buildReport(
             environment: environment,
             metricSummaries: summaries,
-            logLines: logs
+            logLines: logs,
+            reportCounts: reportCounts
         )
     }
 

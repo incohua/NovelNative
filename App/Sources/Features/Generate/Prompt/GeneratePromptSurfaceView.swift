@@ -9,7 +9,7 @@ struct GeneratePromptSurfaceView: View {
     }
 
     @Bindable var model: GenerateModel
-    var focus: FocusState<PromptEditorField?>.Binding
+    @Binding var focus: PromptEditorField?
     var accessibilityFocus: AccessibilityFocusState<AccessibilityFocusTarget?>.Binding
     @Binding var composerHeight: CGFloat
     let expandedHeight: CGFloat
@@ -65,7 +65,7 @@ struct GeneratePromptSurfaceView: View {
             if isEditing {
                 GeneratePromptEditorView(
                     model: model,
-                    focus: focus,
+                    focus: $focus,
                     onPasteFromClipboard: onPasteFromClipboard,
                     onRequestImg2Prompt: onRequestImg2Prompt,
                     onFinish: onFinish,
@@ -87,7 +87,7 @@ struct GeneratePromptSurfaceView: View {
             m.positivePrompt = "1girl, silver hair, neon rain"
             return m
         }()
-        @FocusState private var focus: PromptEditorField?
+        @State private var focus: PromptEditorField?
         @AccessibilityFocusState private var accessibilityFocus: GeneratePromptSurfaceView.AccessibilityFocusTarget?
         @State private var composerHeight: CGFloat = 148
 

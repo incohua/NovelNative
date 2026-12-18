@@ -21,6 +21,12 @@ struct PromptTranslationStripView: View {
     }
 
     var body: some View {
+        let extractedTags = Self.extractTags(from: prompt)
+        let matchedTranslations = Self.buildMatchedTranslations(
+            from: extractedTags,
+            translations: translations
+        )
+
         Group {
             if !matchedTranslations.isEmpty {
                 ScrollView(.horizontal) {
@@ -55,20 +61,30 @@ struct PromptTranslationStripView: View {
         .animation(stripAnimation, value: matchedTranslations)
         .task(id: extractedTags) {
             guard !extractedTags.isEmpty else {
-                withAnimation(stripAnimation) {
-                    translations = [:]
+                if !translations.isEmpty {
+                    withAnimation(stripAnimation) {
+                        translations = [:]
+                    }
                 }
                 return
             }
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
             let lookedUp = await tagCatalog.lookupTranslations(for: extractedTags)
             guard !Task.isCancelled else { return }
-            withAnimation(stripAnimation) {
-                translations = lookedUp
+            if lookedUp != translations {
+                withAnimation(stripAnimation) {
+                    translations = lookedUp
+                }
             }
         }
     }
 
-    private var extractedTags: [String] {
+    private static func extractTags(from prompt: String) -> [String] {
         var tags: [String] = []
         for token in PromptTagParser.parse(prompt) where !token.isDisabled {
             for part in token.text.split(whereSeparator: { $0 == "," || $0 == "，" }) {
@@ -81,9 +97,14 @@ struct PromptTranslationStripView: View {
         return tags
     }
 
-    private var matchedTranslations: [TagTranslationPair] {
+    private static func buildMatchedTranslations(
+        from extractedTags: [String],
+        translations: [String: String]
+    ) -> [TagTranslationPair] {
+        guard !extractedTags.isEmpty, !translations.isEmpty else { return [] }
         var seen: Set<String> = []
         var pairs: [TagTranslationPair] = []
+        pairs.reserveCapacity(extractedTags.count)
         for tag in extractedTags {
             let key = GRDBTagCatalogRepository.normalizeCanonicalTag(tag)
             guard !key.isEmpty, seen.insert(key).inserted else { continue }

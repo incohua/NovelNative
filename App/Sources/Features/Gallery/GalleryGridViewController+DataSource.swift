@@ -163,6 +163,15 @@ extension GalleryGridViewController {
 
         primaryActions.append(contentsOf: [
             UIAction(
+                title: String(localized: "本地放大…"),
+                image: UIImage(systemName: AppSymbols.upscale)
+            ) { [weak self] _ in
+                self?.deferAfterContextMenu {
+                    guard let self, let record = self.model.record(for: item.id) else { return }
+                    self.onLocalUpscale(record)
+                }
+            },
+            UIAction(
                 title: String(localized: "存为配方…"),
                 image: UIImage(systemName: AppSymbols.stylePreset)
             ) { [weak self] _ in

@@ -14,10 +14,22 @@ enum AccessibilityID {
         static let negativePromptButton = "generate.negativePromptButton"
         static let submitButton = "generate.submitButton"
         static let stopButton = "generate.stopButton"
+        static let queueStatusButton = "generate.queueStatusButton"
+        static let queueStopAllButton = "generate.queue.stopAllButton"
+        static let comparisonModePicker = "generate.comparison.modePicker"
+        static let comparisonSaveCompositeButton = "generate.comparison.saveCompositeButton"
+        static let comparisonShareCompositeButton = "generate.comparison.shareCompositeButton"
+        static let styleComparisonModePicker = "generate.stylePresets.comparisonModePicker"
+        static let magicDiffStrip = "generate.prompt.magicDiffStrip"
+        static let importIncludeArtistTagsToggle = "generate.import.includeArtistTagsToggle"
         static let attachmentsMenu = "generate.attachmentsMenu"
         static let aspectRatioMenu = "generate.aspectRatioMenu"
         static let stylePresetsButton = "generate.stylePresetsButton"
         static let parametersButton = "generate.parametersButton"
+        static let parameterPresetsMenu = "generate.parameterPresetsMenu"
+        static let saveParameterPresetButton = "generate.saveParameterPresetButton"
+        static let parameterPresetNameField = "generate.parameterPreset.nameField"
+        static let parameterPresetSaveButton = "generate.parameterPreset.saveButton"
         static let doneEditingButton = "generate.doneEditingButton"
         static let editorModeToggleButton = "generate.editorModeToggleButton"
         static let serverMenu = "generate.serverMenu"
@@ -37,6 +49,7 @@ enum AccessibilityID {
         static let openEnhanceMenuItem = "generate.menu.enhance"
         static let openInpaintMenuItem = "generate.menu.inpaint"
         static let openRefineMenuItem = "generate.menu.refine"
+        static let openLocalUpscaleMenuItem = "generate.menu.localUpscale"
     }
 
     enum Settings {
@@ -51,12 +64,18 @@ enum AccessibilityID {
         static let doneButton = "gallery.doneButton"
         static let searchButton = "gallery.searchButton"
         static let moreMenu = "gallery.moreMenu"
+        static let undoDeleteButton = "gallery.undoDeleteButton"
+        static let metadataRecipeButton = "gallery.metadata.recipeButton"
+        static let activeRecipeFilterChip = "gallery.activeRecipeFilterChip"
     }
 
     enum Recipe {
         static let addMenu = "recipe.addMenu"
         static let moreMenu = "recipe.moreMenu"
         static let rowEditButton = "recipe.rowEditButton"
+        static let detailEditButton = "recipe.detailEditButton"
+        static let detailApplyButton = "recipe.detailApplyButton"
+        static let undoDeleteButton = "recipe.undoDeleteButton"
     }
 
     enum References {
@@ -89,6 +108,15 @@ enum AccessibilityID {
         static let toolPicker = "refine.toolPicker"
         static let closeButton = "refine.closeButton"
         static let submitButton = "refine.submitButton"
+    }
+
+    enum LocalUpscale {
+        static let scalePicker = "localUpscale.scalePicker"
+        static let presetPicker = "localUpscale.presetPicker"
+        static let denoisePicker = "localUpscale.denoisePicker"
+        static let closeButton = "localUpscale.closeButton"
+        static let submitButton = "localUpscale.submitButton"
+        static let cancelButton = "localUpscale.cancelButton"
     }
 
     enum Inpaint {

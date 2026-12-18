@@ -276,13 +276,28 @@ final class StylePresetEditorModel {
         return changed
     }
 
+    @discardableResult
+    func adjustWeight(
+        for segment: PromptSegment,
+        strengthen: Bool,
+        selection: Range<Int>? = nil
+    ) -> Range<Int>? {
+        guard
+            let result = PromptTagHelper.adjustingTokenWeight(
+                in: promptText(for: segment),
+                selection: selection,
+                strengthen: strengthen,
+                style: .numeric(allowsNegative: true)
+            )
+        else {
+            return nil
+        }
+        setPromptText(result.text, for: segment)
+        return result.selection
+    }
+
     func adjustTrailingWeight(for segment: PromptSegment, strengthen: Bool) {
-        let updated = PromptTagHelper.adjustingTrailingTokenWeight(
-            in: promptText(for: segment),
-            strengthen: strengthen,
-            style: .numeric(allowsNegative: true)
-        )
-        setPromptText(updated, for: segment)
+        adjustWeight(for: segment, strengthen: strengthen, selection: nil)
     }
 
     func updateTag(for segment: PromptSegment, at index: Int, newText: String) {

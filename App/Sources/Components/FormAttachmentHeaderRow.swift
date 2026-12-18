@@ -96,9 +96,9 @@ struct FormCopyPillButton: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(isCopied ? Color.green : Color.primary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
             .background(Color(.tertiarySystemFill), in: .capsule)
-            .contentShape(.capsule)
+            .contentShape(Rectangle().inset(by: -10))
         }
         .buttonStyle(.plain)
     }

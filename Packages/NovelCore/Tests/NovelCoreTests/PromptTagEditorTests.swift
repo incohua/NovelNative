@@ -173,4 +173,83 @@ struct PromptTagEditorTests {
                 == "1girl, cafe | smile, blue hair | black hair, wave"
         )
     }
+
+    @Test("按光标位置定位对应段落（逗号分段、空段回退、多段框选）")
+    func tokenIndicesFollowCursorAndSelection() {
+        let prompt = "A, B, C"
+        // |A, B, C & A|, B, C -> A (0)
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 0..<0) == [0])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 1..<1) == [0])
+        // A,| B, C & A, |B, C & A, B|, C -> B (1)
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 2..<2) == [1])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 3..<3) == [1])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 4..<4) == [1])
+        // A, B,| C & A, B, |C & A, B, C| -> C (2)
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 5..<5) == [2])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 6..<6) == [2])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 7..<7) == [2])
+
+        // 末尾刚输入逗号空格时回退至前一个有效词条
+        #expect(PromptTagEditor.tokenIndices(in: "A, B, ", matching: 6..<6) == [1])
+        // 开头空逗号段落回退至首个有效词条
+        #expect(PromptTagEditor.tokenIndices(in: ", , A, B", matching: 0..<0) == [0])
+        // 框选横跨多段时命中全部覆盖词条
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 0..<4) == [0, 1])
+        #expect(PromptTagEditor.tokenIndices(in: prompt, matching: 3..<7) == [1, 2])
+    }
+
+    @Test("光标在哪一段，加减权重只改哪一段并保持光标跟随支持连点")
+    func adjustingAtSelectionTargetsFocusedSegmentAndTracksCursor() throws {
+        // 光标停在中段 B 上连续两次增强，再连续三次减弱
+        var text = "A, B, C"
+        var selection: Range<Int> = 3..<3
+
+        let step1 = try #require(PromptTagEditor.adjusting(text, selection: selection, step: 1, style: numeric))
+        #expect(step1.text == "A, 1.1::B::, C")
+        text = step1.text
+        selection = step1.selection
+
+        let step2 = try #require(PromptTagEditor.adjusting(text, selection: selection, step: 1, style: numeric))
+        #expect(step2.text == "A, 1.2::B::, C")
+        text = step2.text
+        selection = step2.selection
+
+        let step3 = try #require(PromptTagEditor.adjusting(text, selection: selection, step: -1, style: numeric))
+        #expect(step3.text == "A, 1.1::B::, C")
+        text = step3.text
+        selection = step3.selection
+
+        let step4 = try #require(PromptTagEditor.adjusting(text, selection: selection, step: -1, style: numeric))
+        #expect(step4.text == "A, B, C")
+        text = step4.text
+        selection = step4.selection
+
+        let step5 = try #require(PromptTagEditor.adjusting(text, selection: selection, step: -1, style: numeric))
+        #expect(step5.text == "A, 0.9::B::, C")
+
+        // 含「词 + 空格 + 数字」连续两次加权不拆段
+        var numericName = "A 3, B 4"
+        var numericSel: Range<Int> = 2..<2
+        let n1 = try #require(PromptTagEditor.adjusting(numericName, selection: numericSel, step: 1, style: numeric))
+        #expect(n1.text == "1.1::A 3::, B 4")
+        numericName = n1.text
+        numericSel = n1.selection
+
+        let n2 = try #require(PromptTagEditor.adjusting(numericName, selection: numericSel, step: 1, style: numeric))
+        #expect(n2.text == "1.2::A 3::, B 4")
+
+        // 框选多段同时调权并维持完整选区
+        let rangeStep1 = try #require(
+            PromptTagEditor.adjusting("A, B, C", selection: 0..<4, step: 1, style: numeric)
+        )
+        #expect(rangeStep1.text == "1.1::A::, 1.1::B::, C")
+        let rangeStep2 = try #require(
+            PromptTagEditor.adjusting(rangeStep1.text, selection: rangeStep1.selection, step: 1, style: numeric)
+        )
+        #expect(rangeStep2.text == "1.2::A::, 1.2::B::, C")
+
+        // 未传选区（nil）兼容回退末尾词
+        let fallback = try #require(PromptTagEditor.adjusting("A, B, C", selection: nil, step: 1, style: numeric))
+        #expect(fallback.text == "A, B, 1.1::C::")
+    }
 }

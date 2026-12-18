@@ -210,10 +210,7 @@ public enum RecipePNGCardCodec {
             let textStart = payloadSlice.index(after: transNul)
             let textData = Data(payloadSlice[textStart..<payloadSlice.endIndex])
             if compFlag == 1 {
-                guard let inflated = inflateZlib(textData, maxBytes: maxDecompressedBytes) else {
-                    throw .invalidJSON
-                }
-                return inflated
+                return try inflateZlib(textData, maxBytes: maxDecompressedBytes)
             }
             guard textData.count <= maxDecompressedBytes else {
                 throw .payloadTooLarge
@@ -229,15 +226,13 @@ public enum RecipePNGCardCodec {
                 throw .invalidJSON
             }
             let compStart = payloadSlice.index(after: methodIndex)
-            guard compStart < payloadSlice.endIndex,
-                let inflated = inflateZlib(
-                    Data(payloadSlice[compStart..<payloadSlice.endIndex]),
-                    maxBytes: maxDecompressedBytes
-                )
-            else {
+            guard compStart < payloadSlice.endIndex else {
                 throw .invalidJSON
             }
-            return inflated
+            return try inflateZlib(
+                Data(payloadSlice[compStart..<payloadSlice.endIndex]),
+                maxBytes: maxDecompressedBytes
+            )
 
         case "tEXt":
             guard let keyNul = payloadSlice.firstIndex(of: 0) else { return nil }
@@ -353,18 +348,18 @@ public enum RecipePNGCardCodec {
         }
     }
 
-    private static func inflateZlib(_ compressed: Data, maxBytes: Int) -> Data? {
-        guard !compressed.isEmpty else { return nil }
+    private static func inflateZlib(_ compressed: Data, maxBytes: Int) throws(VibeTransferError) -> Data {
+        guard !compressed.isEmpty else { throw .invalidJSON }
         var stream = z_stream()
         let initStatus = inflateInit2_(&stream, 15 + 32, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-        guard initStatus == Z_OK else { return nil }
+        guard initStatus == Z_OK else { throw .invalidJSON }
         defer { inflateEnd(&stream) }
 
         var output = Data()
         var chunk = [UInt8](repeating: 0, count: 16_384)
-        return compressed.withUnsafeBytes { rawBuffer -> Data? in
+        let result: Result<Data, VibeTransferError> = compressed.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.bindMemory(to: Bytef.self).baseAddress else {
-                return nil
+                return .failure(.invalidJSON)
             }
             stream.next_in = UnsafeMutablePointer(mutating: baseAddress)
             stream.avail_in = uInt(rawBuffer.count)
@@ -378,20 +373,26 @@ public enum RecipePNGCardCodec {
                 let produced = chunk.count - Int(stream.avail_out)
                 if produced > 0 {
                     if output.count + produced > maxBytes {
-                        return nil
+                        return .failure(.payloadTooLarge)
                     }
                     output.append(chunk, count: produced)
                 }
                 if status == Z_STREAM_END {
-                    return output
+                    return .success(output)
                 }
                 if status != Z_OK {
-                    return nil
+                    return .failure(.invalidJSON)
                 }
                 if produced == 0 && stream.avail_in == 0 {
-                    return nil
+                    return .failure(.invalidJSON)
                 }
             }
+        }
+        switch result {
+        case .success(let data):
+            return data
+        case .failure(let error):
+            throw error
         }
     }
 }

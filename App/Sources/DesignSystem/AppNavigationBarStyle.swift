@@ -101,41 +101,63 @@ private struct RootInlineLargeHeaderInstaller: UIViewControllerRepresentable {
 }
 
 private final class RootInlineLargeHeaderController: UIViewController {
+    private weak var lastAppliedNavigationItem: UINavigationItem?
+    private var lastAppliedIsRegularWidth: Bool?
+    private var lastAppliedContentSizeCategory: UIContentSizeCategory?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.isHidden = true
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
-        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: Self, _: UITraitCollection) in
-            self.applyIfAttachedToRoot()
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self]) {
+            (self: Self, _: UITraitCollection) in
+            self.applyIfAttachedToRoot(force: true)
         }
     }
 
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
-        applyIfAttachedToRoot()
+        applyIfAttachedToRoot(force: false)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        applyIfAttachedToRoot()
+        applyIfAttachedToRoot(force: false)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        applyIfAttachedToRoot()
+        applyIfAttachedToRoot(force: false)
     }
 
-    func applyIfAttachedToRoot() {
+    func applyIfAttachedToRoot(force: Bool = false) {
         guard let navigationController else { return }
         guard let hostController = resolveDirectNavigationChild(in: navigationController),
             navigationController.viewControllers.first === hostController
         else {
             return
         }
+        let navigationItem = hostController.navigationItem
+        let isRegularWidth = navigationController.navigationBar.traitCollection.horizontalSizeClass == .regular
+        let contentSizeCategory = traitCollection.preferredContentSizeCategory
+
+        if !force,
+            lastAppliedNavigationItem === navigationItem,
+            lastAppliedIsRegularWidth == isRegularWidth,
+            lastAppliedContentSizeCategory == contentSizeCategory
+        {
+            return
+        }
+
+        lastAppliedNavigationItem = navigationItem
+        lastAppliedIsRegularWidth = isRegularWidth
+        lastAppliedContentSizeCategory = contentSizeCategory
+
         AppNavigationBarStyle.applyRootInlineLargeTitle(
             to: navigationController.navigationBar,
-            navigationItem: hostController.navigationItem
+            navigationItem: navigationItem,
+            isRegularWidth: isRegularWidth
         )
     }
 

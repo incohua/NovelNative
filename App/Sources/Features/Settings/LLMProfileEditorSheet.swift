@@ -69,7 +69,7 @@ struct LLMProfileEditorSheet: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 32, height: 32)
                                 .background(Color(.tertiarySystemFill), in: .circle)
-                                .contentShape(.circle)
+                                .contentShape(.circle.inset(by: -6))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("粘贴 API Key")
@@ -139,6 +139,7 @@ struct LLMProfileEditorSheet: View {
                             in: LLMProfile.temperatureRange,
                             step: 0.1
                         )
+                        .accessibilityLabel("Temperature")
                     }
 
                     Stepper(
@@ -188,7 +189,7 @@ struct LLMProfileEditorSheet: View {
                     Button("保存", action: saveChanges)
                 }
             }
-            .sheet(isPresented: $isModelPickerPresented) {
+            .navigationDestination(isPresented: $isModelPickerPresented) {
                 LLMModelPickerSheet(
                     models: model.fetchedModels,
                     selectedModelID: draft.modelID

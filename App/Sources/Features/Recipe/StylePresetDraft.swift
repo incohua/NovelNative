@@ -74,7 +74,10 @@ nonisolated struct StylePresetDraft: Identifiable, Equatable, Sendable {
     /// 从当前生成页上下文新建配方：默认全量保留当前正向标签（同时提供 Tag 点选芯片供一键仅筛画风或剔除人物词），
     /// 自动承接负向提示词、已挂载的风格参考图（含强度与预编码向量），并优先取当前成图或参考图作为封面。
     @MainActor
-    static func fromCurrentGeneration(model: GenerateModel) -> StylePresetDraft {
+    static func fromCurrentGeneration(
+        model: GenerateModel,
+        includeArtistTagsWhenHasVibe: Bool = false
+    ) -> StylePresetDraft {
         let rawTokens = PromptTagHelper.splitTokens(from: model.positivePrompt)
         var seen = Set<String>()
         let uniqueTags = rawTokens.filter { seen.insert($0).inserted }
@@ -96,6 +99,13 @@ nonisolated struct StylePresetDraft: Identifiable, Equatable, Sendable {
                     strength: source.strength,
                     informationExtracted: source.informationExtracted
                 )
+            }
+
+        let defaultSelectedTags: Set<String> =
+            if !vibes.isEmpty && !includeArtistTagsWhenHasVibe {
+                Set(uniqueTags.filter { !PromptTagHelper.isArtistTag($0) })
+            } else {
+                Set(uniqueTags)
             }
 
         let coverData: Data? = {
@@ -121,12 +131,12 @@ nonisolated struct StylePresetDraft: Identifiable, Equatable, Sendable {
             thumbnailFileName: nil,
             vibeItems: vibes,
             sourceTags: uniqueTags,
-            selectedSourceTags: Set(uniqueTags),
+            selectedSourceTags: defaultSelectedTags,
             activateAfterSave: true,
             createdAt: .now,
             isEditingExisting: false
         )
-        if !uniqueTags.isEmpty {
+        if !defaultSelectedTags.isEmpty {
             draft.syncPromptFromSelectedTags()
         }
         return draft
@@ -195,16 +205,10 @@ nonisolated struct StylePresetDraft: Identifiable, Equatable, Sendable {
 
     static func fromImportedMetadata(
         _ metadata: NovelImageMetadata,
-        coverImageData: Data?
+        coverImageData: Data?,
+        includeArtistTagsWhenHasVibe: Bool = false
     ) -> StylePresetDraft {
         let allTags = PromptTagHelper.splitTokens(from: metadata.prompt)
-        let heuristicSelected = Set(
-            allTags.filter { token in
-                let category = PromptTagHelper.classifyTag(token)
-                return category == .style || category == .quality
-            }
-        )
-        let preselected = heuristicSelected.isEmpty ? Set(allTags) : heuristicSelected
         let resolvedModel = metadata.model ?? .v45Full
         let embeddedVibes: [RecipeVibeDraftItem] = metadata.vibeReferences
             .prefix(maxVibeAttachmentCount)
@@ -228,6 +232,25 @@ nonisolated struct StylePresetDraft: Identifiable, Equatable, Sendable {
                     informationExtracted: reference.informationExtracted
                 )
             }
+        let preselected: Set<String>
+        if !embeddedVibes.isEmpty && !includeArtistTagsWhenHasVibe {
+            // 原图已自带风格参考图时，默认不自动混入显式画师词，避免参考画风与画师串叠加失控
+            preselected = Set(
+                allTags.filter { token in
+                    guard !PromptTagHelper.isArtistTag(token) else { return false }
+                    let category = PromptTagHelper.classifyTag(token)
+                    return category == .style || category == .quality
+                }
+            )
+        } else {
+            let heuristicSelected = Set(
+                allTags.filter { token in
+                    let category = PromptTagHelper.classifyTag(token)
+                    return category == .style || category == .quality
+                }
+            )
+            preselected = heuristicSelected.isEmpty ? Set(allTags) : heuristicSelected
+        }
 
         var draft = StylePresetDraft(
             id: UUID(),

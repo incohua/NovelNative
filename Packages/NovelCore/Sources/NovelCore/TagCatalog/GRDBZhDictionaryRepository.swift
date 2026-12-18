@@ -4,9 +4,16 @@ import Synchronization
 
 /// 基于 `GRDB.swift` 只读 SQLite 的社区中文词典实现（兼容 Aaalice 使用的 `ffdkj` `tag.sqlite` 结构）。
 public final class GRDBZhDictionaryRepository: Sendable {
+    private enum CachedTranslation: Sendable {
+        case found(String)
+        case missing
+    }
+
     private let dbQueue: DatabaseQueue
-    private let translationCache = Mutex<[String: String]>([:])
+    private let translationCache = Mutex<[String: CachedTranslation]>([:])
+    internal let translationDBReadCount = Mutex<Int>(0)
     private static let sqlBatchChunkSize = 400
+    private static let maxTranslationCacheEntries = 8_000
 
     public init(databaseURL: URL) throws {
         var config = Configuration()
@@ -95,7 +102,9 @@ public final class GRDBZhDictionaryRepository: Sendable {
         translationCache.withLock { cache in
             for key in normalizedKeys {
                 if let cached = cache[key] {
-                    result[key] = cached
+                    if case .found(let value) = cached {
+                        result[key] = value
+                    }
                 } else {
                     missing.append(key)
                 }
@@ -106,6 +115,7 @@ public final class GRDBZhDictionaryRepository: Sendable {
 
         let fetched: [String: String]
         do {
+            translationDBReadCount.withLock { $0 += 1 }
             fetched = try await dbQueue.read { db in
                 var map: [String: String] = [:]
                 var index = 0
@@ -139,12 +149,22 @@ public final class GRDBZhDictionaryRepository: Sendable {
         }
 
         translationCache.withLock { cache in
-            if cache.count > 8_000 {
-                cache.removeAll(keepingCapacity: true)
+            if cache.count + missingKeys.count > Self.maxTranslationCacheEntries {
+                // 半数淘汰替代全量清空，避免高频编辑期触发缓存惊群
+                let dropCount = cache.count / 2
+                var removed = 0
+                for key in Array(cache.keys) where removed < dropCount {
+                    cache.removeValue(forKey: key)
+                    removed += 1
+                }
             }
-            for (key, value) in fetched {
-                cache[key] = value
-                result[key] = value
+            for key in missingKeys {
+                if let value = fetched[key] {
+                    cache[key] = .found(value)
+                    result[key] = value
+                } else {
+                    cache[key] = .missing
+                }
             }
         }
         return result

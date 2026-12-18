@@ -48,7 +48,7 @@ nonisolated enum RecipeShareCardRenderer {
         )
 
         let cardPreviewImageData = normalizedCoverData ?? rawCoverData
-        let basePNGData = try await renderCardSurfacePNG(
+        let basePNGData = try renderCardSurfacePNG(
             title: preset.name,
             coverImageData: cardPreviewImageData,
             vibeCount: vibeEntries.count
@@ -210,89 +210,168 @@ nonisolated enum RecipeShareCardRenderer {
         return entries
     }
 
-    @MainActor
+    /// 纯后台线程 CoreGraphics 离屏渲染分享卡底图（零主线程阻塞，经 ImageIO 硬件降采样解码防峰值内存暴涨）。
     private static func renderCardSurfacePNG(
         title: String,
         coverImageData: Data?,
         vibeCount: Int
     ) throws -> Data {
-        let coverUIImage = coverImageData.flatMap(UIImage.init(data:))
-        let cardView = RecipeShareCardSurfaceView(
-            title: title,
-            coverImage: coverUIImage,
-            vibeCount: vibeCount
-        )
-        let renderer = ImageRenderer(content: cardView)
-        renderer.scale = 2.0
-        guard let image = renderer.uiImage, let pngData = image.pngData(), !pngData.isEmpty else {
+        let cardSize = CGSize(width: 360, height: 480)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: cardSize, format: format)
+
+        let coverCGImage = coverImageData.flatMap {
+            DataImageView.decodeCGImage(from: $0, maxPixelSize: 960)
+        }
+
+        let pngData = renderer.pngData { context in
+            let cg = context.cgContext
+            let rect = CGRect(origin: .zero, size: cardSize)
+
+            if let coverCGImage {
+                let imageSize = CGSize(width: coverCGImage.width, height: coverCGImage.height)
+                let fillScale = max(rect.width / max(1, imageSize.width), rect.height / max(1, imageSize.height))
+                let drawSize = CGSize(width: imageSize.width * fillScale, height: imageSize.height * fillScale)
+                let drawRect = CGRect(
+                    x: (rect.width - drawSize.width) * 0.5,
+                    y: (rect.height - drawSize.height) * 0.5,
+                    width: drawSize.width,
+                    height: drawSize.height
+                )
+                UIImage(cgImage: coverCGImage).draw(in: drawRect)
+            } else {
+                let bgColors =
+                    [
+                        UIColor(red: 0.12, green: 0.14, blue: 0.22, alpha: 1.0).cgColor,
+                        UIColor(red: 0.08, green: 0.09, blue: 0.14, alpha: 1.0).cgColor,
+                    ] as CFArray
+                if let gradient = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: bgColors,
+                    locations: [0, 1]
+                ) {
+                    cg.drawLinearGradient(
+                        gradient,
+                        start: .zero,
+                        end: CGPoint(x: rect.width, y: rect.height),
+                        options: []
+                    )
+                }
+                let symbolConfig = UIImage.SymbolConfiguration(pointSize: 64, weight: .light)
+                if let symbol = UIImage(systemName: AppSymbols.stylePreset, withConfiguration: symbolConfig)?
+                    .withTintColor(UIColor.white.withAlphaComponent(0.22), renderingMode: .alwaysOriginal)
+                {
+                    let symSize = symbol.size
+                    symbol.draw(
+                        in: CGRect(
+                            x: (rect.width - symSize.width) * 0.5,
+                            y: (rect.height - symSize.height) * 0.5,
+                            width: symSize.width,
+                            height: symSize.height
+                        )
+                    )
+                }
+            }
+
+            let scrimColors =
+                [
+                    UIColor.clear.cgColor,
+                    UIColor.black.withAlphaComponent(0.28).cgColor,
+                    UIColor.black.withAlphaComponent(0.76).cgColor,
+                ] as CFArray
+            if let scrim = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: scrimColors,
+                locations: [0.0, 0.52, 1.0]
+            ) {
+                cg.drawLinearGradient(
+                    scrim,
+                    start: CGPoint(x: 0, y: rect.height * 0.5),
+                    end: CGPoint(x: 0, y: rect.height),
+                    options: []
+                )
+            }
+
+            let horizontalInset: CGFloat = 22
+            let bottomY = rect.height - 22
+            var badgeWidth: CGFloat = 0
+
+            if vibeCount > 0 {
+                let countText = vibeCount.formatted()
+                let badgeFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+                let badgeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: badgeFont,
+                    .foregroundColor: UIColor.white,
+                ]
+                let textSize = (countText as NSString).size(withAttributes: badgeAttrs)
+                let iconConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+                let iconImage = UIImage(systemName: AppSymbols.photoStack, withConfiguration: iconConfig)?
+                    .withTintColor(.white, renderingMode: .alwaysOriginal)
+                let iconWidth = iconImage?.size.width ?? 0
+                let iconGap: CGFloat = iconWidth > 0 ? 5 : 0
+                let pillWidth = iconWidth + iconGap + textSize.width + 20
+                let pillHeight = max(28, textSize.height + 10)
+                let pillRect = CGRect(
+                    x: rect.width - horizontalInset - pillWidth,
+                    y: bottomY - pillHeight,
+                    width: pillWidth,
+                    height: pillHeight
+                )
+                UIColor.white.withAlphaComponent(0.20).setFill()
+                UIBezierPath(roundedRect: pillRect, cornerRadius: pillHeight * 0.5).fill()
+
+                var cursorX = pillRect.minX + 10
+                if let iconImage {
+                    iconImage.draw(
+                        in: CGRect(
+                            x: cursorX,
+                            y: pillRect.midY - iconImage.size.height * 0.5,
+                            width: iconImage.size.width,
+                            height: iconImage.size.height
+                        )
+                    )
+                    cursorX += iconWidth + iconGap
+                }
+                (countText as NSString).draw(
+                    at: CGPoint(x: cursorX, y: pillRect.midY - textSize.height * 0.5),
+                    withAttributes: badgeAttrs
+                )
+                badgeWidth = pillWidth + 10
+            }
+
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = trimmedTitle.isEmpty ? String(localized: "未命名配方") : trimmedTitle
+            let titleWidth = max(60, rect.width - horizontalInset * 2 - badgeWidth)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+            let measuredTitle = (displayTitle as NSString).boundingRect(
+                with: CGSize(width: titleWidth, height: 58),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: titleAttrs,
+                context: nil
+            )
+            let titleHeight = min(58, ceil(measuredTitle.height))
+            (displayTitle as NSString).draw(
+                in: CGRect(
+                    x: horizontalInset,
+                    y: bottomY - titleHeight,
+                    width: titleWidth,
+                    height: titleHeight
+                ),
+                withAttributes: titleAttrs
+            )
+        }
+
+        guard !pngData.isEmpty else {
             throw RenderError.renderingFailed
         }
         return pngData
-    }
-}
-
-/// 简洁无冗余文字的配方预览卡视图（仅封面图、标题与可选参考图计数胶囊）。
-private struct RecipeShareCardSurfaceView: View {
-    let title: String
-    let coverImage: UIImage?
-    let vibeCount: Int
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if let coverImage {
-                Image(uiImage: coverImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 360, height: 480)
-                    .clipped()
-            } else {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.12, green: 0.14, blue: 0.22),
-                        Color(red: 0.08, green: 0.09, blue: 0.14),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .overlay {
-                    Image(systemName: AppSymbols.stylePreset)
-                        .font(.system(size: 72, weight: .light))
-                        .foregroundStyle(.white.opacity(0.22))
-                }
-            }
-
-            LinearGradient(
-                colors: [
-                    .clear,
-                    .black.opacity(0.28),
-                    .black.opacity(0.76),
-                ],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-
-            HStack(alignment: .bottom, spacing: 10) {
-                Text(title)
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-
-                Spacer(minLength: 8)
-
-                if vibeCount > 0 {
-                    Label(vibeCount.formatted(), systemImage: AppSymbols.photoStack)
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.2), in: .capsule)
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 22)
-        }
-        .frame(width: 360, height: 480)
-        .clipped()
     }
 }

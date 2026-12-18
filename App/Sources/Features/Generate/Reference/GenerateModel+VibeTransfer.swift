@@ -9,6 +9,10 @@ extension GenerateModel {
             presentActionAlert(String(localized: "当前服务不支持风格参考"))
             return
         }
+        guard !params.model.isV5Family else {
+            presentActionAlert(String(localized: "当前模型暂不支持风格参考，请先切换至 V4.5 / V4 模型"))
+            return
+        }
         var nextDraft = referenceDraft
         if nextDraft.mode != .vibe {
             nextDraft.mode = .vibe

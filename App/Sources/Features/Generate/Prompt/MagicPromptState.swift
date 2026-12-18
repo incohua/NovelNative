@@ -21,6 +21,13 @@ enum MagicPromptState: Equatable, Sendable {
         return false
     }
 
+    func previousText(for segment: PromptSegment) -> String? {
+        if case .canUndo(let savedSegment, let previousText) = self, savedSegment == segment {
+            return previousText
+        }
+        return nil
+    }
+
     var undoPayload: (segment: PromptSegment, previousText: String)? {
         if case .canUndo(let segment, let previousText) = self {
             return (segment, previousText)

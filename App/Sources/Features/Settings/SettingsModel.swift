@@ -64,6 +64,7 @@ final class SettingsModel {
     let catalogPacks: CatalogPacksSettingsModel
     let llm: LLMSettingsModel
     let translation: TranslationSettingsModel
+    let localUpscaleModels: LocalUpscaleModelsSettingsModel
 
     private let credentials: any CredentialStore
     private let servers: any ServerProfileStore
@@ -83,6 +84,7 @@ final class SettingsModel {
         catalogPacks: CatalogPacksSettingsModel,
         llm: LLMSettingsModel,
         translation: TranslationSettingsModel,
+        localUpscaleModels: LocalUpscaleModelsSettingsModel,
         userDefaults: UserDefaults
     ) {
         self.credentials = credentials
@@ -92,12 +94,16 @@ final class SettingsModel {
         self.catalogPacks = catalogPacks
         self.llm = llm
         self.translation = translation
+        self.localUpscaleModels = localUpscaleModels
         self.userDefaults = userDefaults
 
         llm.onConfigurationChanged = { [weak translation] in
             translation?.clearCache()
         }
         catalogPacks.onErrorChanged = { [weak self] message in
+            self?.errorMessage = message
+        }
+        localUpscaleModels.onErrorChanged = { [weak self] message in
             self?.errorMessage = message
         }
     }
@@ -158,6 +164,7 @@ final class SettingsModel {
         }
 
         llm.load()
+        localUpscaleModels.load()
         translation.load()
         reloadStorageUsage()
         catalogPacks.load()
@@ -544,6 +551,9 @@ final class SettingsModel {
                 userDefaults: resolvedDefaults
             )
             let translation = TranslationSettingsModel.preview(dependencies: dependencies)
+            let localUpscaleModels = LocalUpscaleModelsSettingsModel(
+                modelStore: dependencies.localUpscalerModels
+            )
             return SettingsModel(
                 credentials: dependencies.credentials,
                 servers: dependencies.servers,
@@ -552,6 +562,7 @@ final class SettingsModel {
                 catalogPacks: catalogPacks,
                 llm: llm,
                 translation: translation,
+                localUpscaleModels: localUpscaleModels,
                 userDefaults: resolvedDefaults
             )
         }

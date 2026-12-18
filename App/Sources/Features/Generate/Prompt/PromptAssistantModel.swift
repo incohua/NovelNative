@@ -11,9 +11,11 @@ final class PromptAssistantModel {
     private struct SuggestionScheduleKey: Equatable {
         let source: String
         let segment: PromptSegment
+        let cursorOffset: Int?
     }
 
     private(set) var tagSuggestions: [TagSuggestion] = []
+    private(set) var isEligibleForCooccurrencePrediction = false
     private(set) var magicPromptState: MagicPromptState = .idle
     private(set) var magicPromptSuccessCount = 0
     private(set) var magicPromptErrorCount = 0
@@ -63,9 +65,14 @@ final class PromptAssistantModel {
         for fullPrompt: String,
         segment: PromptSegment,
         model selectedModel: NovelImageModel,
+        cursorOffset: Int? = nil,
         debounceMilliseconds: Int = 60
     ) {
-        let scheduleKey = SuggestionScheduleKey(source: fullPrompt, segment: segment)
+        let scheduleKey = SuggestionScheduleKey(
+            source: fullPrompt,
+            segment: segment,
+            cursorOffset: cursorOffset
+        )
         if debounceMilliseconds > 0, lastScheduledSuggestionWasImmediate, lastScheduledSuggestionKey == scheduleKey {
             lastScheduledSuggestionWasImmediate = false
             return
@@ -73,14 +80,23 @@ final class PromptAssistantModel {
         lastScheduledSuggestionKey = scheduleKey
         lastScheduledSuggestionWasImmediate = debounceMilliseconds == 0
         tagSuggestionTask?.cancel()
-        let fragment = PromptTagHelper.currentTrailingFragment(in: fullPrompt)
-        let existingTokens = PromptTagHelper.completedLeadingTokens(in: fullPrompt)
-        let allowPrediction = segment == .positive
 
+        // 防抖前仅做极轻量 O(N) 空态快筛（不调用 PromptTagParser / completedContextTokens）
+        let fragment = PromptTagHelper.activeFragment(in: fullPrompt, cursorOffset: cursorOffset)
+        let allowPrediction = segment == .positive
         let shouldSearchLocal = PromptTagHelper.shouldQueryFragment(fragment)
-        let shouldPredictNext = fragment.isEmpty && allowPrediction && !existingTokens.isEmpty
-        guard shouldSearchLocal || shouldPredictNext else {
-            tagSuggestions = []
+        let mightPredictNext =
+            fragment.isEmpty
+            && allowPrediction
+            && PromptTagHelper.hasContextOutsideActiveClause(in: fullPrompt, cursorOffset: cursorOffset)
+
+        guard shouldSearchLocal || mightPredictNext else {
+            if !tagSuggestions.isEmpty {
+                tagSuggestions = []
+            }
+            if isEligibleForCooccurrencePrediction {
+                isEligibleForCooccurrencePrediction = false
+            }
             return
         }
 
@@ -98,6 +114,22 @@ final class PromptAssistantModel {
                 }
             }
             guard !Task.isCancelled else { return }
+
+            // 重度的全量词法切分后置到防抖结束后执行，避免每次敲键都跑 PromptTagParser
+            let existingTokens = PromptTagHelper.completedContextTokens(
+                in: fullPrompt,
+                cursorOffset: cursorOffset
+            )
+            let shouldPredictNext = fragment.isEmpty && allowPrediction && !existingTokens.isEmpty
+            if self.isEligibleForCooccurrencePrediction != shouldPredictNext {
+                self.isEligibleForCooccurrencePrediction = shouldPredictNext
+            }
+            guard shouldSearchLocal || shouldPredictNext else {
+                if !self.tagSuggestions.isEmpty {
+                    self.tagSuggestions = []
+                }
+                return
+            }
 
             let localItems = await orchestrator.localSuggestions(
                 fragment: fragment,
@@ -209,6 +241,9 @@ final class PromptAssistantModel {
         lastScheduledSuggestionKey = nil
         lastScheduledSuggestionWasImmediate = false
         tagSuggestions = []
+        if isEligibleForCooccurrencePrediction {
+            isEligibleForCooccurrencePrediction = false
+        }
     }
 
     func runMagicPrompt(
@@ -319,5 +354,8 @@ final class PromptAssistantModel {
         lastScheduledSuggestionKey = nil
         lastScheduledSuggestionWasImmediate = false
         tagSuggestions = []
+        if isEligibleForCooccurrencePrediction {
+            isEligibleForCooccurrencePrediction = false
+        }
     }
 }

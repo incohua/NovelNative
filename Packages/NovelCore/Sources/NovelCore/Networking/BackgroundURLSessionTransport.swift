@@ -247,12 +247,14 @@
                 if let headerContinuation, let response {
                     headerContinuation.resume(returning: response)
                 }
-                guard responseMirror.write(data) else {
+                guard responseMirror.reserveBytes(data.count) else {
                     Log.network.error("后台响应超出大小上限，终止任务")
                     dataTask.cancel()
                     return
                 }
+                // 先推送至实时流消费者（优先保障 SSE 中间帧零磁盘 I/O 延迟渲染），再顺序写入后台续传镜像
                 streamContinuation.yield(data)
+                responseMirror.writeReserved(data)
             case .orphan(let taskDescription):
                 if let parsed = Self.parseTaskDescription(taskDescription) {
                     if !appendOrphanResponseData(data, uploadID: parsed.uploadID) {
@@ -369,7 +371,7 @@
                 let httpResponse,
                 responseFileSize > 0,
                 responseFileSize <= Self.maxResponseBytes,
-                let responseData = try? Data(contentsOf: respURL),
+                let responseData = try? Data(contentsOf: respURL, options: .mappedIfSafe),
                 !responseData.isEmpty
             else {
                 cleanupFile(at: respURL)
@@ -653,23 +655,36 @@
             close()
         }
 
-        @discardableResult
-        func write(_ data: Data) -> Bool {
+        /// 原子检查并预留响应体积配额；超限时立即关闭文件句柄并返回 `false`。
+        func reserveBytes(_ byteCount: Int) -> Bool {
             stateBox.withLock { state in
-                guard state.writtenBytes + data.count <= maxBytes else {
+                guard state.writtenBytes + byteCount <= maxBytes else {
                     try? state.handle?.close()
                     state.handle = nil
                     return false
                 }
-                state.writtenBytes += data.count
-                guard let handle = state.handle else { return true }
+                state.writtenBytes += byteCount
+                return true
+            }
+        }
+
+        /// 将已通过 `reserveBytes` 校验的数据块顺序写入镜像文件。
+        func writeReserved(_ data: Data) {
+            stateBox.withLock { state in
+                guard let handle = state.handle else { return }
                 do {
                     try handle.write(contentsOf: data)
                 } catch {
                     Log.storage.error("写入后台响应分片缓存失败: \(String(describing: type(of: error)), privacy: .public)")
                 }
-                return true
             }
+        }
+
+        @discardableResult
+        func write(_ data: Data) -> Bool {
+            guard reserveBytes(data.count) else { return false }
+            writeReserved(data)
+            return true
         }
 
         func close() {

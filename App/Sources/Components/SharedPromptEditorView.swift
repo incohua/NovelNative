@@ -1,13 +1,14 @@
 import NovelCore
 import SwiftUI
+import UIKit
 
 /// 生成页与画风配方编辑器共享的提示词编辑组件：
-/// 统一提供文本 / 标签双视图、可点击编辑的双语标签芯片、实时译文对照条、数值权重 `+`/`-`、AI 魔法粒子尘雾、整理与清空。
+/// 统一提供 TextKit 2 语法着色文本视图 / UIKit 拖拽标签视图、可点击编辑的双语标签芯片、实时译文对照条、数值权重 `+`/`-`、AI 魔法粒子尘雾、整理与清空。
 struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View {
     @Binding var text: String
     @Binding var mode: PromptEditorMode
     @Binding var tagDraft: String
-    var focus: FocusState<PromptEditorField?>.Binding
+    @Binding var focus: PromptEditorField?
     let placeholder: String
     let weightStyle: PromptWeightStyle
     let tagCatalog: any TagCatalogQuerying
@@ -19,6 +20,7 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     var embeddedLineLimit: ClosedRange<Int> = 3...8
     var isMagicRunning = false
     var canUndoMagic = false
+    var magicPreviousText: String? = nil
     var magicSuccessCount = 0
     var magicErrorCount = 0
     var tokenUsage: (used: Int, limit: Int)? = nil
@@ -30,7 +32,7 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     var onCancelMagic: (() -> Void)?
     var onUndoMagic: (() -> Void)?
     let onCommitTagDraft: () -> Void
-    let onAdjustTrailingWeight: (Bool) -> Void
+    let onAdjustWeight: (Bool, Range<Int>?) -> Range<Int>?
     let onUpdateTag: (Int, String) -> Void
     let onAdjustTagWeight: (Int, Int) -> Void
     let onResetTagWeight: (Int) -> Void
@@ -40,21 +42,33 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     let onFormat: () -> Bool
     let onClear: () -> Void
     var onPasteFromClipboard: (() -> Void)? = nil
+    var selectionTracker: PromptSelectionTracker? = nil
+    var externalProgrammaticSelection: Binding<Range<Int>?>? = nil
     @ViewBuilder let leadingActions: () -> LeadingActions
     @ViewBuilder let trailingActions: () -> TrailingActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isDraftFocused: Bool
     @State private var weightFeedbackCount = 0
     @State private var strengthenBounceCount = 0
     @State private var weakenBounceCount = 0
     @State private var formatBounceCount = 0
     @State private var formatSuccessFeedbackCount = 0
     @State private var clearFeedbackCount = 0
-    @State private var isActivatingFocus = false
     @State private var isTagPopoverPresented = false
-    @State private var focusTransitionTask: Task<Void, Never>?
     @State private var segmentContentOpacity: Double = 1
     @State private var segmentFadeTask: Task<Void, Never>?
+    @State private var localSelectionTracker = PromptSelectionTracker()
+    @State private var localPendingProgrammaticSelection: Range<Int>?
+    @State private var diffCache = PromptDiffCache()
+
+    private var activeSelectionTracker: PromptSelectionTracker {
+        selectionTracker ?? localSelectionTracker
+    }
+
+    private var activeProgrammaticSelectionBinding: Binding<Range<Int>?> {
+        externalProgrammaticSelection ?? $localPendingProgrammaticSelection
+    }
 
     private var isTagMode: Bool {
         mode == .tags
@@ -68,7 +82,7 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
         if !showsToolbarOnlyWhenFocused {
             return true
         }
-        return focus.wrappedValue != nil || isActivatingFocus || isMagicRunning || isTagPopoverPresented
+        return focus != nil || isMagicRunning || isTagPopoverPresented
     }
 
     private var toolbarAnimation: Animation {
@@ -100,8 +114,14 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            MagicDustOverlayView(isActive: isMagicRunning) {
+        let magicDiff: PromptDiffSummary? = {
+            guard canUndoMagic, let magicPreviousText else { return nil }
+            let computed = diffCache.diff(from: magicPreviousText, to: text)
+            return computed.hasChanges ? computed : nil
+        }()
+
+        return VStack(spacing: 0) {
+            MagicDustOverlayView(isActive: isMagicRunning, revealTrigger: magicSuccessCount) {
                 if isEmbeddedInForm {
                     editorInputContent
                         .disabled(isMagicRunning)
@@ -112,22 +132,23 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                             activateEditor()
                         }
                 } else {
-                    ScrollView {
-                        editorInputContent
-                            .disabled(isMagicRunning)
-                    }
-                    .contentShape(.rect)
-                    .onTapGesture {
-                        guard !isMagicRunning else { return }
-                        if !isTagMode {
-                            focus.wrappedValue = .text
-                        }
-                    }
+                    editorInputContent
+                        .disabled(isMagicRunning)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
 
             if isToolbarAreaVisible {
                 VStack(spacing: 0) {
+                    if let magicDiff {
+                        PromptMagicDiffStripView(
+                            diff: magicDiff,
+                            horizontalPadding: isEmbeddedInForm ? 4 : 12,
+                            onUndo: onUndoMagic
+                        )
+                        .transition(toolbarTransition)
+                    }
+
                     ZStack(alignment: .bottom) {
                         if isTagMode {
                             tagDraftRow
@@ -153,6 +174,7 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                         .padding(.horizontal, isEmbeddedInForm ? 4 : 12)
                         .padding(.top, 4)
                         .padding(.bottom, 6)
+                        .transition(toolbarTransition)
                     }
 
                     Divider()
@@ -162,30 +184,45 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                         .padding(.vertical, 6)
                 }
                 .clipped()
+                .animation(toolbarAnimation, value: magicDiff != nil)
+                .animation(toolbarAnimation, value: tokenUsage != nil)
                 .transition(toolbarTransition)
             }
         }
         .animation(toolbarAnimation, value: isToolbarAreaVisible)
         .onChange(of: isMagicRunning) { _, running in
             if running {
-                focus.wrappedValue = nil
+                focus = nil
             }
         }
-        .onChange(of: focus.wrappedValue) { _, newValue in
-            if newValue != nil, isActivatingFocus {
-                isActivatingFocus = false
+        .onChange(of: focus) { _, newValue in
+            let wantsDraft = newValue == .draft
+            if isDraftFocused != wantsDraft {
+                isDraftFocused = wantsDraft
+            }
+        }
+        .onChange(of: isDraftFocused) { _, focused in
+            if focused {
+                if focus != .draft {
+                    focus = .draft
+                }
+            } else if focus == .draft {
+                focus = nil
             }
         }
         .onChange(of: segment) { _, _ in
+            activeSelectionTracker.clear()
+            activeProgrammaticSelectionBinding.wrappedValue = nil
             animateSegmentContentTransition()
         }
+        .onChange(of: isTagMode) { _, _ in
+            activeSelectionTracker.clear()
+            activeProgrammaticSelectionBinding.wrappedValue = nil
+        }
         .onDisappear {
-            focusTransitionTask?.cancel()
-            focusTransitionTask = nil
             segmentFadeTask?.cancel()
             segmentFadeTask = nil
             segmentContentOpacity = 1
-            isActivatingFocus = false
             isTagPopoverPresented = false
         }
         .sensoryFeedback(.success, trigger: formatSuccessFeedbackCount)
@@ -198,6 +235,12 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     private var editorInputContent: some View {
         let horizontalPadding: CGFloat = isEmbeddedInForm ? 4 : 16
         let verticalPadding: CGFloat = isEmbeddedInForm ? 10 : 16
+        let contentInsets = UIEdgeInsets(
+            top: verticalPadding,
+            left: horizontalPadding,
+            bottom: verticalPadding,
+            right: horizontalPadding
+        )
         return ZStack(alignment: .topLeading) {
             if isTagMode {
                 PromptTagListView(
@@ -205,6 +248,8 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                     placeholder: placeholder,
                     weightStyle: weightStyle,
                     tagCatalog: tagCatalog,
+                    isEmbeddedInForm: isEmbeddedInForm,
+                    contentInsets: contentInsets,
                     onUpdateTag: onUpdateTag,
                     onAdjustWeight: onAdjustTagWeight,
                     onResetWeight: onResetTagWeight,
@@ -217,31 +262,33 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                 )
                 .transition(modeSwapTransition)
             } else {
-                promptTextField
-                    .transition(modeSwapTransition)
+                PromptTextView(
+                    text: $text,
+                    placeholder: placeholder,
+                    isFocused: focus == .text,
+                    isDisabled: isMagicRunning,
+                    isEmbeddedInForm: isEmbeddedInForm,
+                    embeddedMinHeight: embeddedMinHeight,
+                    embeddedMaxLines: embeddedLineLimit.upperBound,
+                    contentInsets: contentInsets,
+                    selectionTracker: activeSelectionTracker,
+                    pendingProgrammaticSelection: activeProgrammaticSelectionBinding,
+                    onFocusChange: { focused in
+                        if focused {
+                            if focus != .text {
+                                focus = .text
+                            }
+                        } else if focus == .text {
+                            focus = nil
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: isEmbeddedInForm ? nil : .infinity, alignment: .topLeading)
+                .transition(modeSwapTransition)
             }
         }
         .animation(modeSwitchAnimation, value: isTagMode)
         .opacity(segmentContentOpacity)
-        .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-    }
-
-    @ViewBuilder
-    private var promptTextField: some View {
-        let baseField = TextField(placeholder, text: $text, axis: .vertical)
-            .font(.body)
-            .foregroundStyle(.primary)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .focused(focus, equals: .text)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-
-        if isEmbeddedInForm {
-            baseField.lineLimit(embeddedLineLimit)
-        } else {
-            baseField.lineLimit(3...)
-        }
     }
 
     private var tagDraftRow: some View {
@@ -255,10 +302,16 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .focused(focus, equals: .draft)
+                .focused($isDraftFocused)
+                .onAppear {
+                    if focus == .draft {
+                        isDraftFocused = true
+                    }
+                }
                 .onSubmit {
                     onCommitTagDraft()
-                    focus.wrappedValue = .draft
+                    focus = .draft
+                    isDraftFocused = true
                 }
         }
         .padding(.horizontal, 14)
@@ -269,9 +322,9 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     }
 
     private var editorActionBar: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             ScrollView(.horizontal) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     leadingActions()
 
                     if showsInlineModeToggle {
@@ -279,11 +332,11 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                             Image(systemName: isTagMode ? AppSymbols.textMode : AppSymbols.tag)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.primary)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 36, height: 36)
                                 .background(Color(.tertiarySystemFill), in: .capsule)
-                                .contentShape(.capsule)
+                                .contentShape(.capsule.inset(by: -4))
                         }
-                        .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+                        .buttonStyle(AppPressButtonStyle.pill)
                         .accessibilityLabel(isTagMode ? "切换文本视图" : "切换标签视图")
                     }
 
@@ -296,11 +349,11 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                             Image(systemName: AppSymbols.undo)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 36, height: 36)
                                 .background(Color.accentColor.opacity(0.14), in: .capsule)
-                                .contentShape(.capsule)
+                                .contentShape(.capsule.inset(by: -4))
                         }
-                        .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+                        .buttonStyle(AppPressButtonStyle.pill)
                         .transition(.opacity)
                         .accessibilityLabel("撤销 AI 修改")
                     }
@@ -308,17 +361,17 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                     if !isTagMode {
                         weightPill(
                             systemImage: AppSymbols.add,
-                            accessibilityLabel: "增强末尾词权重",
+                            accessibilityLabel: "增强当前词权重",
                             bounceTrigger: strengthenBounceCount,
-                            action: strengthenTrailingToken
+                            action: strengthenFocusedToken
                         )
                         .transition(.opacity)
 
                         weightPill(
                             systemImage: AppSymbols.subtract,
-                            accessibilityLabel: "减弱末尾词权重",
+                            accessibilityLabel: "减弱当前词权重",
                             bounceTrigger: weakenBounceCount,
-                            action: weakenTrailingToken
+                            action: weakenFocusedToken
                         )
                         .transition(.opacity)
                     }
@@ -328,11 +381,11 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                             Image(systemName: AppSymbols.pasteboard)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(isMagicRunning ? Color(.tertiaryLabel) : Color.primary)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 36, height: 36)
                                 .background(Color(.tertiarySystemFill), in: .capsule)
-                                .contentShape(.capsule)
+                                .contentShape(.capsule.inset(by: -4))
                         }
-                        .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+                        .buttonStyle(AppPressButtonStyle.pill)
                         .disabled(isMagicRunning)
                         .accessibilityLabel("粘贴提示词或原图参数")
                         .accessibilityIdentifier(AccessibilityID.Generate.pasteFromClipboardButton)
@@ -341,13 +394,13 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                     Button(action: triggerFormatPrompt) {
                         Image(systemName: AppSymbols.formatPrompt)
                             .font(.subheadline.weight(.semibold))
-                            .symbolEffect(.bounce, value: formatBounceCount)
+                            .symbolEffect(.bounce, value: reduceMotion ? 0 : formatBounceCount)
                             .foregroundStyle(isPromptEmpty ? Color(.tertiaryLabel) : Color.primary)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 36, height: 36)
                             .background(Color(.tertiarySystemFill), in: .capsule)
-                            .contentShape(.capsule)
+                            .contentShape(.capsule.inset(by: -4))
                     }
-                    .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(AppPressButtonStyle.pill)
                     .disabled(isPromptEmpty || isMagicRunning)
                     .accessibilityLabel("按 NovelAI 格式整理提示词")
 
@@ -359,10 +412,10 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                             Image(systemName: AppSymbols.clearCircle)
                                 .font(.subheadline)
                                 .foregroundStyle(Color(.secondaryLabel))
-                                .frame(width: 32, height: 32)
-                                .contentShape(.circle)
+                                .frame(width: 36, height: 36)
+                                .contentShape(.circle.inset(by: -4))
                         }
-                        .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+                        .buttonStyle(AppPressButtonStyle.pill)
                         .transition(.opacity)
                         .accessibilityLabel("清空提示词")
                     }
@@ -386,9 +439,9 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
             } label: {
                 ProgressView()
                     .controlSize(.small)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .background(Color.accentColor.opacity(0.14), in: .capsule)
-                    .contentShape(.capsule)
+                    .contentShape(.capsule.inset(by: -4))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消 AI 提示词处理")
@@ -449,10 +502,12 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
                 Image(systemName: AppSymbols.magicPrompt)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.primary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .background(Color(.tertiarySystemFill), in: .capsule)
-                    .contentShape(.capsule)
+                    .contentShape(.capsule.inset(by: -4))
             }
+            .frame(width: 36, height: 36)
+            .contentShape(.capsule.inset(by: -4))
             .menuOrder(.fixed)
             .accessibilityLabel("AI 提示词魔法工具")
         }
@@ -467,13 +522,13 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.subheadline.weight(.semibold))
-                .symbolEffect(.bounce, value: bounceTrigger)
+                .symbolEffect(.bounce, value: reduceMotion ? 0 : bounceTrigger)
                 .foregroundStyle(isPromptEmpty ? Color(.tertiaryLabel) : Color.primary)
-                .frame(width: 32, height: 32)
+                .frame(width: 36, height: 36)
                 .background(Color(.tertiarySystemFill), in: .capsule)
-                .contentShape(.capsule)
+                .contentShape(.capsule.inset(by: -4))
         }
-        .buttonStyle(SharedEditorPillButtonStyle(reduceMotion: reduceMotion))
+        .buttonStyle(AppPressButtonStyle.pill)
         .disabled(isPromptEmpty || isMagicRunning)
         .accessibilityLabel(accessibilityLabel)
     }
@@ -481,67 +536,53 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     private func activateEditor() {
         if isTagMode {
             guard showsToolbarOnlyWhenFocused else { return }
-            if !isToolbarAreaVisible {
-                isActivatingFocus = true
-                scheduleFocusTransfer(to: .draft)
-            } else {
-                focus.wrappedValue = .draft
-            }
+            focus = .draft
         } else {
-            focus.wrappedValue = .text
+            focus = .text
         }
     }
 
     private func toggleMode() {
-        let shouldRestoreFocus = focus.wrappedValue != nil || !showsToolbarOnlyWhenFocused
+        let shouldRestoreFocus = focus != nil || !showsToolbarOnlyWhenFocused
         onCommitTagDraft()
         let nextMode: PromptEditorMode = isTagMode ? .text : .tags
         let targetField: PromptEditorField = nextMode == .text ? .text : .draft
-
-        if showsToolbarOnlyWhenFocused && (shouldRestoreFocus || isToolbarAreaVisible) {
-            isActivatingFocus = true
-        }
 
         withAnimation(modeSwitchAnimation) {
             mode = nextMode
         }
 
         if shouldRestoreFocus {
-            focus.wrappedValue = targetField
-            scheduleFocusTransfer(to: targetField)
-        } else {
-            isActivatingFocus = false
+            focus = targetField
         }
     }
 
-    private func scheduleFocusTransfer(to targetField: PromptEditorField) {
-        focusTransitionTask?.cancel()
-        focusTransitionTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            if focus.wrappedValue == nil {
-                focus.wrappedValue = targetField
-            }
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled else { return }
-            if focus.wrappedValue == nil {
-                focus.wrappedValue = targetField
-            }
-            isActivatingFocus = false
-            focusTransitionTask = nil
-        }
-    }
-
-    private func strengthenTrailingToken() {
+    private func strengthenFocusedToken() {
         strengthenBounceCount += 1
         weightFeedbackCount += 1
-        onAdjustTrailingWeight(true)
+        adjustWeightAtCurrentSelection(strengthen: true)
     }
 
-    private func weakenTrailingToken() {
+    private func weakenFocusedToken() {
         weakenBounceCount += 1
         weightFeedbackCount += 1
-        onAdjustTrailingWeight(false)
+        adjustWeightAtCurrentSelection(strengthen: false)
+    }
+
+    private func adjustWeightAtCurrentSelection(strengthen: Bool) {
+        let computedOffsets = activeSelectionTracker.characterOffsets(in: text)
+        let currentOffsets: Range<Int>?
+        if let computedOffsets, computedOffsets.upperBound <= text.count {
+            currentOffsets = computedOffsets
+        } else {
+            currentOffsets = nil
+        }
+
+        let updatedOffsets = onAdjustWeight(strengthen, currentOffsets)
+        if let updatedOffsets {
+            activeSelectionTracker.setCharacterOffsets(updatedOffsets, in: text)
+            activeProgrammaticSelectionBinding.wrappedValue = updatedOffsets
+        }
     }
 
     private func animateSegmentContentTransition() {
@@ -572,17 +613,21 @@ struct SharedPromptEditorView<LeadingActions: View, TrailingActions: View>: View
     }
 }
 
-private struct SharedEditorPillButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
+@MainActor
+private final class PromptDiffCache {
+    private var lastPrevious: String?
+    private var lastCurrent: String?
+    private var cachedSummary: PromptDiffSummary?
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.92 : 1.0))
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.16),
-                value: configuration.isPressed
-            )
+    func diff(from previous: String, to current: String) -> PromptDiffSummary {
+        if lastPrevious == previous, lastCurrent == current, let cachedSummary {
+            return cachedSummary
+        }
+        let computed = PromptDiffSummary.compute(from: previous, to: current)
+        lastPrevious = previous
+        lastCurrent = current
+        cachedSummary = computed
+        return computed
     }
 }
 
@@ -591,7 +636,7 @@ private struct SharedEditorPillButtonStyle: ButtonStyle {
         @Previewable @State var text = "1girl, 1.1::silver hair::, serafuku"
         @Previewable @State var mode: PromptEditorMode = .text
         @Previewable @State var draft = ""
-        @Previewable @FocusState var focus: PromptEditorField?
+        @Previewable @State var focus: PromptEditorField?
         SharedPromptEditorView(
             text: $text,
             mode: $mode,
@@ -603,8 +648,18 @@ private struct SharedEditorPillButtonStyle: ButtonStyle {
             showsInlineModeToggle: true,
             isEmbeddedInForm: true,
             onCommitTagDraft: {},
-            onAdjustTrailingWeight: { strengthen in
-                text = PromptTagHelper.adjustingTrailingTokenWeight(in: text, strengthen: strengthen)
+            onAdjustWeight: { strengthen, selection in
+                guard
+                    let result = PromptTagHelper.adjustingTokenWeight(
+                        in: text,
+                        selection: selection,
+                        strengthen: strengthen
+                    )
+                else {
+                    return nil
+                }
+                text = result.text
+                return result.selection
             },
             onUpdateTag: { _, _ in },
             onAdjustTagWeight: { _, _ in },

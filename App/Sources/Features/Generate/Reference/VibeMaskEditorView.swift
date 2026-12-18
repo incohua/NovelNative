@@ -2,13 +2,8 @@ import NovelCore
 import SwiftUI
 
 /// 单张 Vibe 参考图的局部区域遮罩涂抹编辑器（对应 `/ai/encode-vibe` 的 `mask` 与 `crop_to_mask`）：
-/// 复用 `InpaintZoomScrollView` + `InpaintMaskState`，双指缩放平移，单指圈选待提取区域。
+/// 复用共享纯 UIKit `MaskDrawingCanvasRepresentable` + `InpaintMaskState`，双指缩放平移，单指圈选待提取区域。
 struct VibeMaskEditorView: View {
-    private enum Tool: Hashable {
-        case brush
-        case eraser
-    }
-
     let sourceImageData: Data
     let initialMaskData: Data?
     let initialCropToMask: Bool
@@ -19,13 +14,13 @@ struct VibeMaskEditorView: View {
 
     @State private var maskState: InpaintMaskState
     @State private var hasEditedMask = false
-    @State private var activeStrokePoints: [CGPoint] = []
-    @State private var activeTool: Tool = .brush
+    @State private var activeTool: MaskDrawingToolMode = .brush
     @State private var normalizedBrushSize = 0.11
     @State private var cropToMask: Bool
     @State private var isMaskVisible = true
     @State private var resetZoomTrigger = 0
     @State private var isRenderingMask = false
+    @State private var commitTask: Task<Void, Never>?
     @State private var clearFeedbackCount = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -86,14 +81,22 @@ struct VibeMaskEditorView: View {
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: clearFeedbackCount)
+        .onDisappear {
+            commitTask?.cancel()
+            commitTask = nil
+        }
     }
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button("关闭", systemImage: AppSymbols.close) {
+                guard !isRenderingMask else { return }
+                commitTask?.cancel()
+                commitTask = nil
                 dismiss()
             }
+            .disabled(isRenderingMask)
             .accessibilityIdentifier(AccessibilityID.VibeMask.closeButton)
         }
 
@@ -134,6 +137,7 @@ struct VibeMaskEditorView: View {
                 }
             }
             .labelStyle(.iconOnly)
+            .menuOrder(.fixed)
             .accessibilityIdentifier(AccessibilityID.VibeMask.moreMenu)
         }
 
@@ -146,117 +150,23 @@ struct VibeMaskEditorView: View {
     }
 
     private var canvasStage: some View {
-        InpaintZoomScrollView(
+        let shouldShowLegacyInitialMask = !hasEditedMask && !maskState.hasPaintedRegion
+        return MaskDrawingCanvasRepresentable(
+            sourceImageData: sourceImageData,
+            initialMaskData: initialMaskData,
+            showInitialMaskPreview: shouldShowLegacyInitialMask,
             aspectRatio: cachedAspectRatio,
-            resetZoomTrigger: resetZoomTrigger
-        ) {
-            GeometryReader { proxy in
-                let size = proxy.size
-                ZStack {
-                    DataImageView(
-                        data: sourceImageData,
-                        contentMode: .fit,
-                        maxPixelSize: GalleryImagePipeline.defaultFullImageMaxPixelSize
-                    )
-                    .frame(width: size.width, height: size.height)
-
-                    if isMaskVisible {
-                        if !hasEditedMask, !maskState.hasPaintedRegion, let initialMaskData, !initialMaskData.isEmpty {
-                            DataImageView(
-                                data: initialMaskData,
-                                contentMode: .fill,
-                                maxPixelSize: 1_024
-                            )
-                            .frame(width: size.width, height: size.height)
-                            .opacity(0.35)
-                            .allowsHitTesting(false)
-                        }
-
-                        maskOverlay(in: size)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .fullScreenCanvasFrame()
-                .contentShape(.rect)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard size.width > 0, size.height > 0 else { return }
-                            let pt = CGPoint(
-                                x: min(max(value.location.x / size.width, 0), 1),
-                                y: min(max(value.location.y / size.height, 0), 1)
-                            )
-                            activeStrokePoints.append(pt)
-                        }
-                        .onEnded { _ in
-                            guard !activeStrokePoints.isEmpty else { return }
-                            let stroke = MaskStroke(
-                                points: activeStrokePoints,
-                                normalizedLineWidth: normalizedBrushSize,
-                                isEraser: activeTool == .eraser
-                            )
-                            maskState.appendStroke(stroke)
-                            hasEditedMask = true
-                            activeStrokePoints.removeAll(keepingCapacity: true)
-                        }
-                )
+            maskState: maskState,
+            isMaskVisible: isMaskVisible,
+            activeTool: activeTool,
+            normalizedBrushSize: normalizedBrushSize,
+            resetZoomTrigger: resetZoomTrigger,
+            onCommitStroke: { stroke in
+                maskState.appendStroke(stroke)
+                hasEditedMask = true
             }
-        }
-    }
-
-    private func maskOverlay(in size: CGSize) -> some View {
-        let minEdge = min(size.width, size.height)
-        return Canvas { context, canvasSize in
-            var layerContext = context
-            layerContext.opacity = FullScreenCanvasChrome.maskOverlayOpacity
-            layerContext.drawLayer { layer in
-                if maskState.isInverted {
-                    layer.fill(
-                        Path(CGRect(origin: .zero, size: canvasSize)),
-                        with: .color(FullScreenCanvasChrome.maskTintColor)
-                    )
-                }
-                for stroke in maskState.strokes {
-                    drawStroke(stroke, in: &layer, size: canvasSize, minEdge: minEdge)
-                }
-                if !activeStrokePoints.isEmpty {
-                    let preview = MaskStroke(
-                        points: activeStrokePoints,
-                        normalizedLineWidth: normalizedBrushSize,
-                        isEraser: activeTool == .eraser
-                    )
-                    drawStroke(preview, in: &layer, size: canvasSize, minEdge: minEdge)
-                }
-            }
-        }
-    }
-
-    private func drawStroke(
-        _ stroke: MaskStroke,
-        in context: inout GraphicsContext,
-        size: CGSize,
-        minEdge: CGFloat
-    ) {
-        guard let first = stroke.points.first else { return }
-        let width = max(4, stroke.normalizedLineWidth * minEdge)
-        let shouldPaint = maskState.isInverted ? stroke.isEraser : !stroke.isEraser
-        let style = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
-
-        var path = Path()
-        let start = CGPoint(x: first.x * size.width, y: first.y * size.height)
-        if stroke.points.count == 1 {
-            path.addEllipse(in: CGRect(x: start.x - width / 2, y: start.y - width / 2, width: width, height: width))
-            context.blendMode = shouldPaint ? .normal : .destinationOut
-            context.fill(path, with: .color(FullScreenCanvasChrome.maskTintColor))
-            return
-        }
-
-        path.move(to: start)
-        for pt in stroke.points.dropFirst() {
-            path.addLine(to: CGPoint(x: pt.x * size.width, y: pt.y * size.height))
-        }
-        context.blendMode = shouldPaint ? .normal : .destinationOut
-        context.stroke(path, with: .color(FullScreenCanvasChrome.maskTintColor), style: style)
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var bottomToolPod: some View {
@@ -276,8 +186,8 @@ struct VibeMaskEditorView: View {
                 )
 
                 Picker("工具", selection: $activeTool) {
-                    Text("画笔").tag(Tool.brush)
-                    Text("橡皮").tag(Tool.eraser)
+                    Text("画笔").tag(MaskDrawingToolMode.brush)
+                    Text("橡皮").tag(MaskDrawingToolMode.eraser)
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier(AccessibilityID.VibeMask.toolPicker)
@@ -296,6 +206,7 @@ struct VibeMaskEditorView: View {
     }
 
     private func commitMask() {
+        guard !isRenderingMask else { return }
         let shouldCrop = cropToMask
         if !hasEditedMask, !maskState.hasPaintedRegion, let initialMaskData, !initialMaskData.isEmpty {
             onCommit(initialMaskData, nil, shouldCrop)
@@ -314,13 +225,18 @@ struct VibeMaskEditorView: View {
             sourceHeight: cachedDimensions.height
         )
 
-        Task {
+        commitTask?.cancel()
+        commitTask = Task { @MainActor in
+            defer {
+                isRenderingMask = false
+                commitTask = nil
+            }
             let rendered = await InpaintMaskState.renderMaskPNGAsync(
                 for: snapshot,
                 width: targetSize.width,
                 height: targetSize.height
             )
-            isRenderingMask = false
+            guard !Task.isCancelled else { return }
             onCommit(rendered, rendered != nil ? snapshot : nil, shouldCrop)
             dismiss()
         }

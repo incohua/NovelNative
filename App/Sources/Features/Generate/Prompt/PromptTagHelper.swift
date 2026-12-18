@@ -3,17 +3,30 @@ import NovelCore
 
 /// 提示词词节提取、语言检测、标签补全替换与权重括号辅助纯函数。
 nonisolated enum PromptTagHelper {
-    /// 提取当前提示词末尾逗号后的待联想词节（去掉包裹花括号与首尾空白，兼容中英文逗号）。
-    static func currentTrailingFragment(in prompt: String) -> String {
-        let segment: Substring
-        if let commaIndex = lastSeparatorIndex(in: prompt) {
-            segment = prompt[prompt.index(after: commaIndex)...]
+    /// 光标感知的标签联想上屏替换结果。
+    struct CursorSuggestionReplacement: Equatable, Sendable {
+        let text: String
+        /// 替换后应放置的新光标位置（Swift `Character` 偏移，落在刚插入标签的 `, ` 之后）。
+        let cursorOffset: Int
+    }
+    /// 提取光标所在逗号词节中「从词节起点到光标处」的活跃输入片段（`cursorOffset == nil` 时退化为末尾词节，去掉花/方括号与首尾空白，兼容中英文逗号）。
+    static func activeFragment(in prompt: String, cursorOffset: Int? = nil) -> String {
+        let cursorIndex = resolvedCursorIndex(in: prompt, cursorOffset: cursorOffset)
+        let clauseStart: String.Index
+        if let commaIndex = lastSeparatorIndex(in: prompt[..<cursorIndex]) {
+            clauseStart = prompt.index(after: commaIndex)
         } else {
-            segment = prompt[...]
+            clauseStart = prompt.startIndex
         }
+        let segment = prompt[clauseStart..<cursorIndex]
         let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "{}[]"))
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 提取当前提示词末尾逗号后的待联想词节（去掉包裹花括号与首尾空白，兼容中英文逗号）。
+    static func currentTrailingFragment(in prompt: String) -> String {
+        activeFragment(in: prompt, cursorOffset: nil)
     }
 
     /// 判断当前末尾词节是否达到检索门槛（对齐 Aaalice：任意有效中英文单字符或 `artist:` 分类前缀即触发）。
@@ -21,9 +34,72 @@ nonisolated enum PromptTagHelper {
         TagCompletionOrchestrator.shouldSearchFragment(fragment)
     }
 
+    /// 极轻量 O(N) 预检：判断光标所在词节之外是否存在非空白内容（不调用 `PromptTagParser`、零数组分配，供防抖前快速空态拦截）。
+    static func hasContextOutsideActiveClause(in prompt: String, cursorOffset: Int? = nil) -> Bool {
+        let cursorIndex = resolvedCursorIndex(in: prompt, cursorOffset: cursorOffset)
+        let sepBefore = lastSeparatorIndex(in: prompt[..<cursorIndex])
+        let clauseStart = sepBefore.map { prompt.index(after: $0) } ?? prompt.startIndex
+        let sepAfter = firstSeparatorIndex(in: prompt[cursorIndex...])
+        let clauseEnd = sepAfter ?? prompt.endIndex
+
+        if let sepBefore, containsMeaningfulTagCharacter(in: prompt[..<sepBefore]) {
+            return true
+        }
+        if let sepAfter, containsMeaningfulTagCharacter(in: prompt[prompt.index(after: sepAfter)...]) {
+            return true
+        }
+        if !containsMeaningfulTagCharacter(in: prompt[clauseStart..<cursorIndex]),
+            containsMeaningfulTagCharacter(in: prompt[cursorIndex..<clauseEnd])
+        {
+            return true
+        }
+        return false
+    }
+
+    /// 提取除光标所在活跃词节外的已完成标签列表（供句中/句尾逗号后空词节的共现下一词预测，自动跳过 `/*...*/` 临时禁用词条）。
+    static func completedContextTokens(in prompt: String, cursorOffset: Int? = nil) -> [String] {
+        guard let cursorOffset else {
+            return completedLeadingTokens(in: prompt)
+        }
+        let cursorIndex = resolvedCursorIndex(in: prompt, cursorOffset: cursorOffset)
+        let sepBefore = lastSeparatorIndex(in: prompt[..<cursorIndex])
+        let clauseStart = sepBefore.map { prompt.index(after: $0) } ?? prompt.startIndex
+        let sepAfter = firstSeparatorIndex(in: prompt[cursorIndex...])
+        let clauseEnd = sepAfter ?? prompt.endIndex
+
+        let leadingSlice = prompt[clauseStart..<cursorIndex]
+        let trailingSlice = prompt[cursorIndex..<clauseEnd]
+        let isInsertingBeforeExistingClause =
+            leadingSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !trailingSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let beforeRaw = sepBefore.map { String(prompt[..<$0]) } ?? ""
+        let afterRaw: String
+        if isInsertingBeforeExistingClause {
+            afterRaw = String(prompt[cursorIndex...])
+        } else if let sepAfter {
+            afterRaw = String(prompt[prompt.index(after: sepAfter)...])
+        } else {
+            afterRaw = ""
+        }
+
+        var seen: Set<String> = []
+        var merged: [String] = []
+        for rawPart in [beforeRaw, afterRaw] where !rawPart.isEmpty {
+            let stripped = PromptTagParser.strippingDisabledTags(from: rawPart)
+            for token in normalizedUniqueTokens(from: stripped) {
+                let key = token.lowercased()
+                if seen.insert(key).inserted {
+                    merged.append(token)
+                }
+            }
+        }
+        return merged
+    }
+
     /// 提取当前提示词中已完成的前序标签列表（用于逗号后的共现下一词预测，自动跳过 `/*...*/` 临时禁用词条）。
     static func completedLeadingTokens(in prompt: String) -> [String] {
-        guard let commaIndex = lastSeparatorIndex(in: prompt) else {
+        guard let commaIndex = lastSeparatorIndex(in: prompt[...]) else {
             return []
         }
         let prefix = PromptTagParser.strippingDisabledTags(from: String(prompt[..<commaIndex]))
@@ -41,23 +117,100 @@ nonisolated enum PromptTagHelper {
         return .en
     }
 
+    /// 光标感知的标签上屏替换：精准替换光标所在的活跃词节（或在已有词条起始前无损插入），保留后续词条与规范逗号空格分隔，
+    /// 返回新文本与置于刚插入标签 `, ` 之后的新光标字符偏移。
+    static func applySuggestion(
+        _ tag: String,
+        to prompt: String,
+        cursorOffset: Int? = nil
+    ) -> CursorSuggestionReplacement {
+        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clampedFallbackOffset = cursorOffset.map { max(0, min($0, prompt.count)) } ?? prompt.count
+        guard !cleanTag.isEmpty else {
+            return CursorSuggestionReplacement(text: prompt, cursorOffset: clampedFallbackOffset)
+        }
+
+        let cursorIndex = resolvedCursorIndex(in: prompt, cursorOffset: cursorOffset)
+        let sepBefore = lastSeparatorIndex(in: prompt[..<cursorIndex])
+        let clauseStart = sepBefore.map { prompt.index(after: $0) } ?? prompt.startIndex
+        let sepAfter = firstSeparatorIndex(in: prompt[cursorIndex...])
+        let clauseEnd = sepAfter ?? prompt.endIndex
+
+        let leadingSlice = prompt[clauseStart..<cursorIndex]
+        let trailingSlice = prompt[cursorIndex..<clauseEnd]
+        let isInsertingBeforeExistingClause =
+            leadingSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !trailingSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let prefixWithSeparator: String
+        if let sepBefore {
+            let prefix = prompt[..<sepBefore]
+            prefixWithSeparator = prefix.isEmpty ? "" : "\(prefix), "
+        } else {
+            prefixWithSeparator = ""
+        }
+
+        let remainder: String
+        if isInsertingBeforeExistingClause {
+            let rawTail = String(prompt[cursorIndex...])
+            remainder = String(rawTail.drop { $0 == " " || $0 == "\t" })
+        } else if let sepAfter {
+            let afterSep = prompt[prompt.index(after: sepAfter)...]
+            let trimmedLeading = String(afterSep.drop { $0 == " " || $0 == "\t" })
+            remainder = trimmedLeading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : trimmedLeading
+        } else {
+            remainder = ""
+        }
+
+        let insertedHead = "\(prefixWithSeparator)\(cleanTag), "
+        return CursorSuggestionReplacement(
+            text: insertedHead + remainder,
+            cursorOffset: insertedHead.count
+        )
+    }
+
     /// 将选中的联想标签替换掉提示词末尾正在输入的词节，并追加 `, ` 以便继续输入。
     static func replacingTrailingFragment(in prompt: String, with tag: String) -> String {
-        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTag.isEmpty else { return prompt }
+        applySuggestion(tag, to: prompt, cursorOffset: nil).text
+    }
 
-        if let commaIndex = lastSeparatorIndex(in: prompt) {
-            let prefix = prompt[..<commaIndex]
-            return "\(prefix), \(cleanTag), "
-        } else {
-            return "\(cleanTag), "
+    private static func isClauseSeparator(_ ch: Character) -> Bool {
+        ch == "," || ch == "，" || ch == "、" || ch.isNewline
+    }
+
+    private static func resolvedCursorIndex(in prompt: String, cursorOffset: Int?) -> String.Index {
+        guard let cursorOffset else { return prompt.endIndex }
+        let clamped = max(0, min(cursorOffset, prompt.count))
+        return prompt.index(prompt.startIndex, offsetBy: clamped)
+    }
+
+    private static func lastSeparatorIndex(in slice: Substring) -> String.Index? {
+        slice.lastIndex(where: isClauseSeparator)
+    }
+
+    private static func firstSeparatorIndex(in slice: Substring) -> String.Index? {
+        slice.firstIndex(where: isClauseSeparator)
+    }
+
+    private static func containsMeaningfulTagCharacter(in slice: Substring) -> Bool {
+        slice.contains { ch in
+            !ch.isWhitespace && !isClauseSeparator(ch)
         }
     }
 
-    private static func lastSeparatorIndex(in prompt: String) -> String.Index? {
-        prompt.lastIndex { ch in
-            ch == "," || ch == "，" || ch == "、"
-        }
+    /// 按当前光标/选区调整对应词条权重（未传选区时回退末尾词条），返回更新后的原文与新字符选区。
+    static func adjustingTokenWeight(
+        in prompt: String,
+        selection: Range<Int>?,
+        strengthen: Bool,
+        style: PromptWeightStyle = .numeric(allowsNegative: true)
+    ) -> PromptTagEditor.SelectionAdjustment? {
+        PromptTagEditor.adjusting(
+            prompt,
+            selection: selection,
+            step: strengthen ? 1 : -1,
+            style: style
+        )
     }
 
     /// 为提示词末尾最后一个非空词条按数值权重步进（默认 V4.5+ `1.1::tag::` / `0.9::tag::`，回到 `1.0` 时去掉包装）。
@@ -66,14 +219,12 @@ nonisolated enum PromptTagHelper {
         strengthen: Bool,
         style: PromptWeightStyle = .numeric(allowsNegative: true)
     ) -> String {
-        let tokens = PromptTagParser.parse(prompt)
-        guard !tokens.isEmpty else { return prompt }
-        return PromptTagEditor.adjusting(
-            prompt,
-            tokenAt: tokens.count - 1,
-            step: strengthen ? 1 : -1,
+        adjustingTokenWeight(
+            in: prompt,
+            selection: nil,
+            strengthen: strengthen,
             style: style
-        ) ?? prompt
+        )?.text ?? prompt
     }
 
     /// 按 NovelAI 标签分类顺序批量整理提示词：统一标点、下划线转空格、保留 `::` 权重块与颜文字、去重并按类别排序。
@@ -133,8 +284,41 @@ nonisolated enum PromptTagHelper {
         return styleOnly.joined(separator: ", ")
     }
 
-    /// 合并主体提示词与预设画风提示词：自动剥离 `/*...*/` 临时禁用词条，保留有效原文不改写，仅追加去重后的新增画风词。
-    static func mergePrompts(_ base: String, with addition: String) -> String {
+    /// 判断单条标签是否为显式画师标签（如 `artist:wlop`、`by ciloranko`，忽略外层权重与禁用包裹）。
+    static func isArtistTag(_ token: String) -> Bool {
+        let core = unwrappedLowercasedCore(of: token)
+        guard !core.isEmpty else { return false }
+        return core.hasPrefix("artist:") || core.hasPrefix("by ")
+    }
+
+    /// 从提示词中提取所有显式画师标签（保留原始权重与顺序并去重）。
+    static func extractArtistTags(from raw: String) -> [String] {
+        let stripped = PromptTagParser.strippingDisabledTags(from: raw)
+        return normalizedUniqueTokens(from: stripped).filter { isArtistTag($0) }
+    }
+
+    /// 剥离提示词中的所有显式画师标签，保留主体、场景、服饰与质量等描述词（用于参考图复刻画风默认隔离画师词）。
+    static func strippingArtistTags(from raw: String) -> String {
+        let tokens = PromptTagParser.parse(raw)
+        let characters = Array(raw)
+        let kept = tokens.compactMap { token -> String? in
+            guard token.range.lowerBound >= 0, token.range.upperBound <= characters.count else {
+                return nil
+            }
+            let text = String(characters[token.range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return isArtistTag(text) ? nil : text
+        }
+        return kept.joined(separator: ", ")
+    }
+
+    /// 合并主体提示词与预设画风提示词：自动剥离 `/*...*/` 临时禁用词条，保留有效原文不改写并去重。
+    /// 默认按 NovelAI 官方推荐将画风/画师串置于主体描述词之前（`placingAdditionFirst = true`）；负向提示词合并可显式置后。
+    static func mergePrompts(
+        _ base: String,
+        with addition: String,
+        placingAdditionFirst: Bool = true
+    ) -> String {
         let strippedBase = PromptTagParser.strippingDisabledTags(from: base)
         let trimmedBase = strippedBase.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ",，"))
@@ -148,11 +332,14 @@ nonisolated enum PromptTagHelper {
             return extraTokens.joined(separator: ", ")
         }
         var seen = Set(normalizedUniqueTokens(from: trimmedBase).map { $0.lowercased() })
-        let appended = extraTokens.filter { seen.insert($0.lowercased()).inserted }
-        guard !appended.isEmpty else {
+        let uniqueExtra = extraTokens.filter { seen.insert($0.lowercased()).inserted }
+        guard !uniqueExtra.isEmpty else {
             return trimmedBase
         }
-        return "\(trimmedBase), \(appended.joined(separator: ", "))"
+        if placingAdditionFirst {
+            return "\(uniqueExtra.joined(separator: ", ")), \(trimmedBase)"
+        }
+        return "\(trimmedBase), \(uniqueExtra.joined(separator: ", "))"
     }
 
     private static func normalizedUniqueTokens(from raw: String) -> [String] {
@@ -312,48 +499,14 @@ nonisolated enum PromptTagHelper {
         return result
     }
 
-    /// 按逗号与换行切分，但不拆开 `/*...*/` 临时禁用块与 NovelAI V4/V4.5 数值权重块 `1.2::a, b::` 内部逗号。
+    /// 按统一逗号主边界切分词条，保留 `/*...*/` 临时禁用块、数值权重块（含 `1.5::A 3::` 与多标签块）及括号块。
     private static func splitRespectingWeightBlocks(_ input: String) -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var inNumericWeightBlock = false
-        var inDisabledComment = false
-        var index = input.startIndex
-
-        while index < input.endIndex {
-            let nextIndex = input.index(after: index)
-            if !inDisabledComment, input[index] == "/", nextIndex < input.endIndex, input[nextIndex] == "*" {
-                current.append("/*")
-                inDisabledComment = true
-                index = input.index(after: nextIndex)
-                continue
-            }
-            if inDisabledComment, input[index] == "*", nextIndex < input.endIndex, input[nextIndex] == "/" {
-                current.append("*/")
-                inDisabledComment = false
-                index = input.index(after: nextIndex)
-                continue
-            }
-            if !inDisabledComment, input[index] == ":", nextIndex < input.endIndex, input[nextIndex] == ":" {
-                current.append("::")
-                inNumericWeightBlock.toggle()
-                index = input.index(after: nextIndex)
-                continue
-            }
-
-            let ch = input[index]
-            if (ch == "," || ch == "\n") && !inNumericWeightBlock && !inDisabledComment {
-                tokens.append(current)
-                current = ""
-            } else if ch == "\n" && (inNumericWeightBlock || inDisabledComment) {
-                current.append(", ")
-            } else {
-                current.append(ch)
-            }
-            index = nextIndex
+        let tokens = PromptTagParser.parse(input)
+        guard !tokens.isEmpty else { return [] }
+        let chars = Array(input)
+        return tokens.map { token in
+            String(chars[token.range])
         }
-        tokens.append(current)
-        return tokens
     }
 
     private static func cleanSingleToken(_ raw: String) -> String {

@@ -197,22 +197,33 @@ struct PendingGenerationRecoveryStoreTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let customServerID = UUID()
+        let customRecipeID = UUID()
         let withServer = PendingGenerationMetadata(
             taskID: "with-server",
             params: ImageGenerationParams(model: .v45Full, prompt: "1girl"),
+            stylePresetID: customRecipeID,
+            stylePresetName: "水彩",
+            stylePresetPrompt: "watercolor",
             isStreaming: false,
             serverID: customServerID
         )
         try store.save(withServer)
-        #expect(store.load(taskID: "with-server")?.serverID == customServerID)
+        let reloaded = try #require(store.load(taskID: "with-server"))
+        #expect(reloaded.serverID == customServerID)
+        #expect(reloaded.stylePresetID == customRecipeID)
+        #expect(reloaded.stylePresetName == "水彩")
 
-        // 模拟老版本磁盘 JSON（不含 serverID 键）应可向后兼容解码
+        // 模拟老版本磁盘 JSON（不含 serverID / stylePresetID / stylePresetName 键）应可向后兼容解码
         let encoded = try JSONEncoder().encode(withServer)
         var rawObj = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         rawObj.removeValue(forKey: "serverID")
+        rawObj.removeValue(forKey: "stylePresetID")
+        rawObj.removeValue(forKey: "stylePresetName")
         let legacyData = try JSONSerialization.data(withJSONObject: rawObj)
         let decodedLegacy = try JSONDecoder().decode(PendingGenerationMetadata.self, from: legacyData)
         #expect(decodedLegacy.serverID == nil)
+        #expect(decodedLegacy.stylePresetID == nil)
+        #expect(decodedLegacy.stylePresetName == nil)
         #expect(decodedLegacy.taskID == "with-server")
     }
 

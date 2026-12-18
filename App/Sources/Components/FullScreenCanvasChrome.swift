@@ -79,7 +79,7 @@ enum FullScreenCanvasChrome {
                     .foregroundStyle(canUndo ? Color.white : Color.white.opacity(0.32))
                     .frame(width: 34, height: 32)
                     .background(.white.opacity(0.12), in: .capsule)
-                    .contentShape(Rectangle().inset(by: -5))
+                    .contentShape(Rectangle().inset(by: -6))
                     .buttonStyle(.plain)
                     .disabled(!canUndo)
 
@@ -89,7 +89,7 @@ enum FullScreenCanvasChrome {
                     .foregroundStyle(canRedo ? Color.white : Color.white.opacity(0.32))
                     .frame(width: 34, height: 32)
                     .background(.white.opacity(0.12), in: .capsule)
-                    .contentShape(Rectangle().inset(by: -5))
+                    .contentShape(Rectangle().inset(by: -6))
                     .buttonStyle(.plain)
                     .disabled(!canRedo)
             }
@@ -103,7 +103,7 @@ enum FullScreenCanvasChrome {
 
         var body: some View {
             HStack(spacing: 12) {
-                Image(systemName: AppSymbols.sizeTierLarge)
+                Image(systemName: AppSymbols.brushDot)
                     .font(.system(size: 7))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -111,7 +111,7 @@ enum FullScreenCanvasChrome {
                 Slider(value: $value, in: range)
                     .accessibilityLabel("画笔粗细")
 
-                Image(systemName: AppSymbols.sizeTierLarge)
+                Image(systemName: AppSymbols.brushDot)
                     .font(.system(size: 16))
                     .foregroundStyle(.primary)
                     .accessibilityHidden(true)
