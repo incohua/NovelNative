@@ -1,15 +1,6 @@
 {
-  "originHash" : "e66c6518e347cfb238d323f5af1e25279a4b1b7da2f1715c2435661d2fca36c6",
+  "originHash" : "e889159efc28663acaf6372167e3218867e9e321a500e336187f49b138bd3d97",
   "pins" : [
-    {
-      "identity" : "chtcollectionviewwaterfalllayout",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/chiahsien/CHTCollectionViewWaterfallLayout.git",
-      "state" : {
-        "revision" : "ca75bd8ae2ca50dd0c621fe1f521be805df44fd4",
-        "version" : "1.0.1"
-      }
-    },
     {
       "identity" : "grdb.swift",
       "kind" : "remoteSourceControl",
@@ -20,21 +11,12 @@
       }
     },
     {
-      "identity" : "nuke",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/kean/Nuke.git",
-      "state" : {
-        "revision" : "9e37a277bdb527bf3ae71156ded1423f495f5168",
-        "version" : "13.2.3"
-      }
-    },
-    {
       "identity" : "openai",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/MacPaw/OpenAI.git",
       "state" : {
-        "revision" : "fe89b3ba8793a21fc6c034058c394d4100d419e3",
-        "version" : "0.6.1"
+        "revision" : "2380cac1addee523d3d02798dd6a07d60972b7d9",
+        "version" : "0.7.0"
       }
     },
     {
